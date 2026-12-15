@@ -1,0 +1,17 @@
+{
+  "name": "example-node-cli",
+  "private": true,
+  "type": "module",
+  "description": "A whole ReGBY exchange from Node: in memory by default, or against a live broker",
+  "scripts": {
+    "start": "node --experimental-strip-types src/demo.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@regby/sdk": "workspace:*",
+    "nostr-tools": "^2.26.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7"
+  }
+}

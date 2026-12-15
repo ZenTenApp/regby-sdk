@@ -1,0 +1,96 @@
+{
+  "name": "@regby/sdk",
+  "version": "0.1.0",
+  "description": "ReGBY protocol for TypeScript: one-time 8-digit codes over encrypted Nostr DMs, for browsers, React Native and Node",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ZenTenApp/regby-sdk.git",
+    "directory": "packages/sdk"
+  },
+  "keywords": [
+    "regby",
+    "nostr",
+    "nip-17",
+    "nip-04",
+    "one-time-code",
+    "react-native"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    },
+    "./signers": {
+      "types": "./dist/signers.d.ts",
+      "default": "./dist/signers.js"
+    },
+    "./signers/nip07": {
+      "types": "./dist/signers/nip07.d.ts",
+      "default": "./dist/signers/nip07.js"
+    },
+    "./match": {
+      "types": "./dist/match.d.ts",
+      "default": "./dist/match.js"
+    },
+    "./relays": {
+      "types": "./dist/relays.d.ts",
+      "default": "./dist/relays.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "typesVersions": {
+    "*": {
+      "client": [
+        "./dist/client.d.ts"
+      ],
+      "signers": [
+        "./dist/signers.d.ts"
+      ],
+      "signers/nip07": [
+        "./dist/signers/nip07.d.ts"
+      ],
+      "match": [
+        "./dist/match.d.ts"
+      ],
+      "relays": [
+        "./dist/relays.d.ts"
+      ],
+      "testing": [
+        "./dist/testing.d.ts"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "check:package": "publint --strict && attw --pack . --profile esm-only"
+  },
+  "peerDependencies": {
+    "nostr-tools": "^2.23.0"
+  },
+  "devDependencies": {
+    "nostr-tools": "^2.26.1"
+  }
+}

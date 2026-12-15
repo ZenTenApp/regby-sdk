@@ -1,0 +1,78 @@
+import { createRegbyClient, generateLocalSigner, type CodeSession, type CodeSnapshot, type RegbyClient, type RegbyClientOptions } from '../src/client/index';
+import { createFakeBroker, createMemoryNetwork, type FakeBroker, type MemoryNetwork, type MemoryNetworkOptions } from '../src/testing/index';
+import type { RegbySigner } from '../src/types';
+
+export interface Harness {
+  network: MemoryNetwork;
+  broker: FakeBroker;
+  client: (options?: Partial<RegbyClientOptions>) => RegbyClient;
+  cleanup: () => void;
+}
+
+export interface HarnessOptions {
+  network?: MemoryNetworkOptions;
+  clock?: () => number;
+}
+
+/** Memory relays, a started fake broker, and a factory for clients wired to both. */
+export async function harness(options: HarnessOptions = {}): Promise<Harness> {
+  const clock = options.clock;
+  const network = createMemoryNetwork({ ...options.network, ...(clock === undefined ? {} : { clock }) });
+  const broker = createFakeBroker({ network, ...(clock === undefined ? {} : { clock }) });
+  await broker.start();
+  const clients: RegbyClient[] = [];
+  return {
+    network,
+    broker,
+    client: (overrides = {}) => {
+      const client = createRegbyClient({
+        signer: generateLocalSigner(),
+        broker: { pubkey: broker.pubkey },
+        relays: network.relays,
+        clientName: 'regby-sdk-test',
+        pool: network.pool(),
+        timeouts: { requestMs: 2_000, challengeWaitMs: 50, ...overrides.timeouts },
+        ...(clock === undefined ? {} : { clock }),
+        ...overrides,
+      });
+      clients.push(client);
+      return client;
+    },
+    cleanup: () => {
+      for (const client of clients) client.close();
+      broker.stop();
+    },
+  };
+}
+
+/** A signer that only speaks NIP-04, as some extensions. */
+export function nip04Only(signer: RegbySigner = generateLocalSigner()): RegbySigner {
+  return { pubkey: signer.pubkey, signEvent: (t) => signer.signEvent(t), nip04: signer.nip04, nip44: null };
+}
+
+/** A signer that only speaks NIP-44, as signers that dropped NIP-04. */
+export function nip44Only(signer: RegbySigner = generateLocalSigner()): RegbySigner {
+  return { pubkey: signer.pubkey, signEvent: (t) => signer.signEvent(t), nip04: null, nip44: signer.nip44 };
+}
+
+/** Resolves with the first snapshot that `accept` takes. */
+export function waitForSnapshot(session: CodeSession, accept: (snapshot: CodeSnapshot) => boolean, ms = 2_000): Promise<CodeSnapshot> {
+  return new Promise((resolve, reject) => {
+    const check = (): boolean => {
+      const snapshot = session.getSnapshot();
+      if (!accept(snapshot)) return false;
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(snapshot);
+      return true;
+    };
+    const timer = setTimeout(() => {
+      unsubscribe();
+      reject(new Error(`snapshot never matched; last: ${JSON.stringify(session.getSnapshot())}`));
+    }, ms);
+    const unsubscribe = session.subscribe(() => void check());
+    check();
+  });
+}
+
+export const settle = (ms = 50): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));

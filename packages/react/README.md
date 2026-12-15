@@ -1,0 +1,142 @@
+# @regby/react
+
+React hooks for [ReGBY](../sdk) on the web and React Native: pair two people
+with a one-time code, optionally handing over a short text. Nothing here
+touches the DOM.
+
+```sh
+npm install @regby/react @regby/sdk nostr-tools
+```
+
+## Setup
+
+The app owns the client: create it for the signed-in identity, close it on
+sign-out, and hand it to the provider. `null` means signed out.
+
+```tsx
+import { RegbyProvider } from '@regby/react';
+import { createRegbyClient, type RegbyClient, type RegbySigner } from '@regby/sdk/client';
+import { REGBY_REFERENCE_RELAYS } from '@regby/sdk/relays';
+import { useEffect, useState, type ReactNode } from 'react';
+
+function Regby({ signer, children }: { signer: RegbySigner | null; children: ReactNode }) {
+  const [client, setClient] = useState<RegbyClient | null>(null);
+  useEffect(() => {
+    if (signer === null) return;
+    const regby = createRegbyClient({
+      signer,
+      broker: { pubkey: BROKER_PUBKEY }, // the broker's npub, listed at regby.org
+      relays: REGBY_REFERENCE_RELAYS,
+      clientName: 'my-app',
+      envelope: 'nip04', // the default; 'nip17' hides who talks to the broker
+    });
+    setClient(regby);
+    return () => {
+      regby.close();
+      setClient(null);
+    };
+  }, [signer]);
+  return <RegbyProvider client={client}>{children}</RegbyProvider>;
+}
+```
+
+## Merchant
+
+```tsx
+const { request, snapshot, status, error } = useRequest();
+const secondsLeft = useCountdown(snapshot?.expiresAt ?? null);
+
+<button onClick={() => void request()}>Get a code</button>; // request(text) sends a text along
+// snapshot.phase: live | expired | redeemed | conflict
+// snapshot.customer: the customer's pubkey once redeemed
+```
+
+The session stops on a new request, `reset()`, a client change or unmount.
+`useCodeSession(session)` reads any session you hold yourself.
+
+## Customer
+
+```tsx
+const { redeem, redeemed, status, error } = useRedeem();
+const followUp = useSendFollowUp();
+
+<button onClick={() => void redeem(input)}>Redeem</button>;
+// redeemed.from: the merchant's pubkey; redeemed.content: their text, if any
+<button onClick={() => void followUp.send(redeemed, 'hello')}>Say hello</button>;
+```
+
+## Follow-ups
+
+```tsx
+useFollowUps(({ message, code, match }) => {
+  // match is null for a stranger who copied the code
+});
+```
+
+## React Native
+
+The same hooks, with native components. Load the `crypto.getRandomValues`
+polyfill first in the entry file; bare React Native also needs a `TextDecoder`
+([setup](../sdk#react-native)).
+
+```ts
+// index.ts
+import 'react-native-get-random-values';
+import { registerRootComponent } from 'expo';
+
+import App from './App';
+
+registerRootComponent(App);
+```
+
+```tsx
+import { useCountdown, useRequest } from '@regby/react';
+import { formatCode, REGBY_ERROR_TEXT_EN } from '@regby/sdk/client';
+import { Button, Text, View } from 'react-native';
+
+export function Pair() {
+  const { request, snapshot, error } = useRequest();
+  const secondsLeft = useCountdown(snapshot?.expiresAt ?? null);
+  return (
+    <View>
+      <Button title="Get a code" onPress={() => void request()} />
+      {snapshot?.phase === 'live' && <Text>{formatCode(snapshot.code)} ({secondsLeft} s)</Text>}
+      {snapshot?.phase === 'redeemed' && <Text>Paired with {snapshot.customer}</Text>}
+      {error !== null && <Text>{REGBY_ERROR_TEXT_EN[error.reason]}</Text>}
+    </View>
+  );
+}
+```
+
+## Reference
+
+| hook | returns | |
+| --- | --- | --- |
+| `useRequest()` | `{ request, snapshot, session, status, error, reset }` | merchant: `request(text?)` resolves with the `CodeSession`, or null on failure; `snapshot` is its live [`CodeSnapshot`](../sdk#codesnapshot) |
+| `useCodeSession(session)` | `CodeSnapshot \| null` | the snapshot of a session you hold yourself, re-rendering on every change |
+| `useCountdown(expiresAt)` | `number \| null` | whole seconds left, down to 0, re-rendering once a second; null when `expiresAt` is null |
+| `useRedeem()` | `{ redeem, redeemed, status, error, reset }` | customer: `redeem(input)`, the code as typed or as a number, resolves with the [`Redeemed`](../sdk#redeemed), or null on failure |
+| `useSendFollowUp()` | `{ send, status, error, reset }` | customer: `send(redeemed, text)` resolves true once a relay took it |
+| `useFollowUps(listener, { since, onError })` | `void` | merchant: calls `listener` with each [`FollowUp`](../sdk#followup) while mounted |
+| `useRegbyClient()` | `RegbyClient \| null` | the provider's client, null while signed out; throws outside a `RegbyProvider` |
+
+The action hooks share these fields:
+
+| field | type | |
+| --- | --- | --- |
+| `status` | `'idle' \| 'pending' \| 'success' \| 'error'` | where the last call stands |
+| `error` | `RegbyError \| null` | set when `status` is `error`; `reason` says why ([errors](../sdk#errors)) |
+| `reset()` | `void` | aborts the call in flight, stops what it started, and goes back to `idle` |
+
+## Behaviour
+
+- One call at a time per hook: a new call aborts the last.
+- Signed out (a `null` client), every action fails with the reason `closed`.
+- Actions never throw: they resolve with the result or `null`, and failures
+  sit in `error` as a `RegbyError` (word them with `REGBY_ERROR_TEXT_EN` or
+  your own text).
+- React 18 and 19; StrictMode safe.
+
+## License
+
+MIT

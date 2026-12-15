@@ -1,0 +1,457 @@
+# @regby/sdk
+
+The ReGBY protocol for TypeScript: pair two people with a one-time 8-digit
+code. One side (the merchant) shows the code, the other (the customer) types
+it, and from then on each knows the other's Nostr key. A short text can travel
+with the code and arrive the moment it is redeemed. Everything goes over
+encrypted Nostr DMs: NIP-04 by default, NIP-17 gift wraps when the app asks
+for them ([Envelopes](#envelopes)). Runs in browsers, React Native and Node. React hooks are in [`@regby/react`](../react).
+
+```sh
+npm install @regby/sdk nostr-tools
+```
+
+## Quick start
+
+```ts
+import { createRegbyClient, formatCode, localSigner } from '@regby/sdk/client';
+import { REGBY_REFERENCE_RELAYS } from '@regby/sdk/relays';
+
+const regby = createRegbyClient({
+  signer: localSigner(secretKey), // or await nip07Signer(), or your own RegbySigner
+  broker: { pubkey: BROKER_PUBKEY }, // the broker's npub, listed at regby.org
+  relays: REGBY_REFERENCE_RELAYS,
+  clientName: 'my-app', // the DM relays refuse writes without a client tag
+  envelope: 'nip04', // the default; 'nip17' hides who talks to the broker, see Envelopes
+});
+
+// Merchant: get a code and show it.
+const session = await regby.request();
+showCode(formatCode(session.getSnapshot().code)); // "42 89 13 37"
+session.subscribe(() => {
+  const { phase, customer } = session.getSnapshot(); // live | expired | redeemed | conflict
+  if (phase === 'redeemed') paired(customer); // the customer's pubkey
+});
+regby.listenFollowUps(({ message }) => console.log(message.content)); // "hello"
+
+// Customer: type the code, as a number or as shown ('42 89 13 37').
+const redeemed = await regby.redeem(42891337);
+paired(redeemed.from); // the merchant's pubkey
+await regby.sendFollowUp(redeemed, 'hello');
+
+// On sign-out.
+regby.close();
+```
+
+### With a text
+
+The merchant can send a short text along: a link, a note, up to about 1025
+characters ([Text size](#text-size)). The customer gets it on redeem, and the
+pairing happens all the same.
+
+```ts
+const session = await regby.request('Any text you want to share');
+const { content, from } = await regby.redeem(code); // content: 'Any text you want to share'
+```
+
+## Platforms
+
+The same client runs everywhere; only the setup differs. Floors are in
+[Runtime floors](#runtime-floors).
+
+### Browser
+
+Any bundler (Vite, webpack, Next). A NIP-07 extension such as Alby or nos2x
+holds the key:
+
+```ts
+import { createRegbyClient, displayableContent, formatCode, isRegbyError, REGBY_ERROR_TEXT_EN } from '@regby/sdk/client';
+import { REGBY_REFERENCE_RELAYS } from '@regby/sdk/relays';
+import { nip07Signer } from '@regby/sdk/signers/nip07';
+
+const regby = createRegbyClient({
+  signer: await nip07Signer(), // reads window.nostr
+  broker: { pubkey: BROKER_PUBKEY }, // the broker's npub, listed at regby.org
+  relays: REGBY_REFERENCE_RELAYS,
+  clientName: 'my-app',
+  envelope: 'nip04', // the default, and what most extensions can do; see Envelopes
+});
+
+// Merchant: show the code until a customer uses it or it expires. An empty
+// text input only pairs.
+const session = await regby.request(textInput.value);
+const render = (): void => {
+  const { code, phase, customer } = session.getSnapshot();
+  codeEl.textContent = phase === 'live' ? formatCode(code) : phase;
+  if (customer !== null) peerEl.textContent = customer;
+};
+session.subscribe(render);
+render();
+
+// Customer: who is behind a typed code, and the text if there is one.
+try {
+  const { from, content } = await regby.redeem(codeInput.value);
+  peerEl.textContent = from;
+  textEl.textContent = displayableContent(content).text;
+} catch (err) {
+  textEl.textContent = isRegbyError(err) ? REGBY_ERROR_TEXT_EN[err.reason] : 'Something went wrong';
+}
+```
+
+### React
+
+[`@regby/react`](../react) wraps the client in hooks, for React DOM and React
+Native alike:
+
+```tsx
+import { useRequest } from '@regby/react';
+import { formatCode } from '@regby/sdk/client';
+
+function Pair() {
+  const { request, snapshot } = useRequest();
+  return (
+    <>
+      <button onClick={() => void request()}>Get a code</button>
+      {snapshot?.phase === 'live' && <output>{formatCode(snapshot.code)}</output>}
+      {snapshot?.phase === 'redeemed' && <output>Paired with {snapshot.customer}</output>}
+    </>
+  );
+}
+```
+
+### React Native
+
+Metro needs no config from React Native 0.79 (Expo SDK 53). Load a
+`crypto.getRandomValues` polyfill in the entry file, before anything else:
+
+```ts
+// index.ts
+import 'react-native-get-random-values';
+import { registerRootComponent } from 'expo';
+
+import App from './App';
+
+registerRootComponent(App);
+```
+
+Hermes has `TextEncoder` but no `TextDecoder`. Expo provides one; on bare
+React Native add a UTF-8 `TextDecoder` polyfill right after the line above.
+Without either, `createRegbyClient` throws `RegbyError('environment')` with a
+hint. Keep the key in the platform keystore (Keychain, `expo-secure-store`)
+and hand `localSigner(key)` to the client. From there the
+[`@regby/react` hooks](../react#react-native) work as on the web.
+
+### Vue, Svelte and others
+
+A `CodeSession` is a `subscribe` / `getSnapshot` store, so any framework binds
+it in a few lines. Vue:
+
+```ts
+import type { CodeSession } from '@regby/sdk/client';
+import { onScopeDispose, shallowRef } from 'vue';
+
+export function useCodeSnapshot(session: CodeSession) {
+  const snapshot = shallowRef(session.getSnapshot());
+  onScopeDispose(
+    session.subscribe(() => {
+      snapshot.value = session.getSnapshot();
+    }),
+  );
+  return snapshot;
+}
+```
+
+Svelte:
+
+```ts
+import type { CodeSession } from '@regby/sdk/client';
+import { readable } from 'svelte/store';
+
+export const codeSnapshot = (session: CodeSession) =>
+  readable(session.getSnapshot(), (set) => session.subscribe(() => set(session.getSnapshot())));
+```
+
+Neither stops the session: call `session.stop()` when the screen that requested
+it goes away.
+
+### Node
+
+Node 22.12 and later has a global `WebSocket`, so there is nothing more to
+install. A server that pairs with customers and reads what they write:
+
+```ts
+import { createRegbyClient, formatCode, localSigner } from '@regby/sdk/client';
+import { createMatchStore } from '@regby/sdk/match';
+import { REGBY_REFERENCE_RELAYS } from '@regby/sdk/relays';
+import { hexToBytes } from 'nostr-tools/utils';
+
+const key = process.env.MERCHANT_SECRET_KEY; // 64 hex characters
+if (key === undefined) throw new Error('MERCHANT_SECRET_KEY is not set');
+
+const regby = createRegbyClient({
+  signer: localSigner(hexToBytes(key)),
+  broker: { pubkey: BROKER_PUBKEY }, // the broker's npub, listed at regby.org
+  relays: REGBY_REFERENCE_RELAYS,
+  clientName: 'my-app',
+  envelope: 'nip04', // the default; a local key can do 'nip17' too
+  matches: createMatchStore(), // tells the customer who redeemed from a stranger
+});
+
+// What a customer writes once paired, such as "hello".
+regby.listenFollowUps(({ code, message, match }) => {
+  if (match !== null) console.log(`${code}: ${message.content}`);
+});
+
+const session = await regby.request();
+console.log(formatCode(session.getSnapshot().code));
+
+process.once('SIGTERM', () => regby.close());
+```
+
+### Brokers
+
+The root entry is the protocol alone, with no sockets. Reading a gift-wrapped
+request the way the broker does:
+
+```ts
+import { openWrapWithKey, parseCodeRequest, parseRedeem, readRequestIntent } from '@regby/sdk';
+
+const message = openWrapWithKey(wrap, brokerKey, { recipient: brokerPubkey, sender: null });
+if (message !== null) {
+  const intent = readRequestIntent(message.tags);
+  const parsed =
+    intent === 'request_regby_code'
+      ? parseCodeRequest(message.content)
+      : intent === 'request_regby_content'
+        ? parseRedeem(message.tags)
+        : null;
+  if (parsed?.ok === true) handle(message, parsed.message); // otherwise drop it without a reply
+}
+```
+
+## Entry points
+
+| import | what | notes |
+| --- | --- | --- |
+| `@regby/sdk` | protocol: intents, tags, code rules, expiry, size limits, both envelopes, broker-side parsing | pure, no sockets; for brokers and bots too |
+| `@regby/sdk/client` | `createRegbyClient`, errors, code helpers, `localSigner` | the relay round trip |
+| `@regby/sdk/signers` | `localSigner`, `generateLocalSigner` | key held as an owned copy, zeroed on release |
+| `@regby/sdk/signers/nip07` | `nip07Signer(window.nostr)` | re-verifies every signature the extension returns |
+| `@regby/sdk/match` | `createMatchStore` | remembers who redeemed which code |
+| `@regby/sdk/relays` | `REGBY_REFERENCE_RELAYS` | its own entry so relay hosts ship only in apps that import it |
+| `@regby/sdk/testing` | `createMemoryNetwork`, `createFakeBroker` | the whole exchange in memory, for app tests |
+
+## The client
+
+### `createRegbyClient(options)`
+
+Create one per signed-in identity and `close()` it on sign-out.
+
+| option | type | default | |
+| --- | --- | --- | --- |
+| `signer` | `RegbySigner` | required | see [Signers](#signers) |
+| `broker.pubkey` | `string` | required | the broker's key, as an npub or 64 lowercase hex; regby.org lists the public broker's |
+| `broker.clockSkewSeconds` | `number` | `30` | the broker's `REGBY_CLOCK_SKEW_SECONDS`; sets the countdown |
+| `broker.clientName` | `string` | `'regby-middleware'` | the broker's `client` tag, counted in every reply's size |
+| `relays` | `string[]` | required | URLs of the DM relays the broker reads, each taking the envelope in use; `REGBY_REFERENCE_RELAYS` is the reference set |
+| `clientName` | `string` | required | this app's `client` tag; the DM relays refuse writes without one |
+| `envelope` | `'nip04' \| 'nip17'` | `'nip04'` | how requests travel: kind 4 DMs, or NIP-17 gift wraps that hide who talks to the broker; see [Envelopes](#envelopes) |
+| `pool` | `RegbyPool` | a pool of its own | the app's nostr-tools `SimplePool`, to share sockets; the client then never closes it |
+| `contentPolicy` | `ContentPolicy` | none | `{ check(text) }`, throw to refuse; runs before a request and after a redeem |
+| `matches` | `MatchStore` | none | remembers who redeemed which code, so follow-ups can be recognised |
+| `maxEventBytes` | `number` | `4096` | the relays' cap on an event's JSON |
+| `eventExpirySeconds` | `number` | 72 h less a minute | the NIP-40 `expiration` on each request |
+| `strictCodeTag` | `boolean` | `true` | refuse broker answers that do not name the code in `regby_code`, as the spec requires |
+| `timeouts` | `Partial<RegbyTimeouts>` | below | |
+| `logger` | `RegbyLogger` | silent | `{ debug, warn }`; never given content, codes or keys |
+| `clock` | `() => number` | `Date.now` | epoch ms; for tests |
+
+| timeout | default | |
+| --- | --- | --- |
+| `requestMs` | 20 s | wait for the broker's answer |
+| `connectMs` | 6 s | connect to a relay |
+| `authMs` | 15 s | one AUTH round, which may wait on an extension prompt |
+| `challengeWaitMs` | 1 s | wait for a relay's AUTH challenge before treating it as open |
+| `publishMs` | 10 s | one relay's answer to a publish |
+| `noticeGraceMs` | 30 s | keep listening for notices this long past the code's expiry |
+
+### `RegbyClient`
+
+Every method that sends takes `{ signal }` for cancellation.
+
+| member | returns | |
+| --- | --- | --- |
+| `pubkey` | `string` | this identity, hex |
+| `request(text?)` | `Promise<CodeSession>` | merchant: sends event 1, resolves once the broker answers with a code; with `text`, the customer gets it on redeem |
+| `redeem(input)` | `Promise<Redeemed>` | customer: takes the code as typed (spaces and line breaks go, hidden characters are refused) or as a number (padded to eight digits, so 1234567 is 01234567), sends event 3, resolves with the text. Pass typed input as the string: as a number, a digit left out reads as a leading zero |
+| `sendFollowUp(redeemed, text)` | `Promise<void>` | customer: a direct message to that redeem's merchant (event 6); NIP-17 only, so the signer needs NIP-44 |
+| `listenFollowUps(listener, { since, onError })` | `() => void` | merchant: calls `listener` with each `FollowUp`; `since` defaults to two minutes ago; returns the unsubscribe |
+| `close()` | `void` | closes subscriptions, stops every session, releases the signer and closes the client's own pool |
+
+### `CodeSession`
+
+What `request()` resolves with: a `subscribe` / `getSnapshot` store that plugs
+into `useSyncExternalStore` as is.
+
+| member | returns | |
+| --- | --- | --- |
+| `getSnapshot()` | `CodeSnapshot` | the current state; the same object until something changes |
+| `subscribe(listener)` | `() => void` | calls `listener` on every change; returns the unsubscribe |
+| `stop()` | `void` | stops listening and its timers; the last snapshot stays readable. Call it when the screen goes away |
+| `requestId` | `string` | event 1's id, which the broker's notices name |
+
+### `CodeSnapshot`
+
+What `getSnapshot()` returns:
+
+| field | type | |
+| --- | --- | --- |
+| `phase` | `CodePhase` | `live`, `expired`, `redeemed` or `conflict`; see below |
+| `code` | `string` | the eight digits, unformatted; `formatCode` spaces them for display |
+| `expiresAt` | `number` | local epoch ms when the broker stops honouring the code, mapped from the broker's clock |
+| `customer` | `string \| null` | the customer the code paired with (event 5), hex; null until then, kept through a conflict |
+| `textCheck` | `'same' \| 'different' \| 'unreadable' \| null` | set with `customer`: whether the text the broker reports delivering is the one sent |
+| `conflicts` | `number` | conflict notices so far: customers refused after the first, unnamed |
+
+How `phase` moves:
+
+- `live` turns `expired` at the broker's deadline.
+- `live` turns `redeemed` when a customer redeemed it. An `expired` code can
+  still turn `redeemed` for `noticeGraceMs`: the redeem landed in its last
+  second.
+- Any phase turns `conflict` when a second customer typed the code, and stays
+  there. A conflict outranks a redemption: either customer could be the one
+  the merchant is dealing with, so the exchange is void.
+
+### `Redeemed`
+
+What `redeem()` resolves with. Only `redeem()` makes one, so a follow-up can
+only go to that redeem's merchant.
+
+| field | type | |
+| --- | --- | --- |
+| `code` | `string` | the eight digits, normalised from the input |
+| `from` | `string` | the merchant's pubkey, hex: who signed event 1 |
+| `content` | `string` | the merchant's text, empty when the code only pairs; past your `contentPolicy`. Show it through `displayableContent()`, which strips bidi overrides and zero-width characters |
+
+### `FollowUp`
+
+What `listenFollowUps()` calls its listener with.
+
+| field | type | |
+| --- | --- | --- |
+| `message` | `ChatMessage` | the NIP-17 message: `pubkey` is the sender, `content` their text, plus `id`, `created_at` and `tags` |
+| `code` | `string` | the code its `regby_code` tag names |
+| `match` | `MatchRecord \| null` | with a `MatchStore`: `{ code, customer, content, matchedAt }` when the sender redeemed that code. Null for a stranger who copied it, and always null without a store |
+
+### Errors
+
+Every failure is a `RegbyError` with a `reason`:
+
+| reason | when |
+| --- | --- |
+| `regby_code_not_found`, `regby_code_expired`, `regby_code_already_redeemed`, `regby_code_locked` | the broker refused a redeem |
+| `regby_code_busy` | the broker could not issue a code |
+| `invalid-code`, `too-long`, `binary` | refused before sending |
+| `content-policy` | your `contentPolicy` refused the text, before a request or after a redeem |
+| `no-relay`, `not-published`, `timeout`, `aborted` | transport |
+| `malformed`, `signer`, `environment`, `closed` | protocol break, signer, missing globals, closed client |
+
+`REGBY_ERROR_TEXT_EN` has default English wording; apps word them as they like.
+
+`no-relay` and `not-published` say which relays failed and why in
+`err.relayFailures`, one `{ relay, stage, message }` per relay. `stage` is
+`connect` (unreachable), `auth` (NIP-42 AUTH never settled) or `publish` (the
+relay refused the event); `message` is the relay's own words, for logs:
+
+```ts
+if (isRegbyError(err) && err.reason === 'not-published') {
+  for (const { relay, stage, message } of err.relayFailures) console.warn(relay, stage, message);
+  // e.g. wss://dm1.zentext.me publish blocked: ...
+}
+```
+
+### Text size
+
+The largest reply (event 5 in a gift wrap) must fit the relays' 4096 bytes,
+which leaves about 1025 ASCII characters for the text. `checkRequestable(text)`
+and `fitsRelays(text)` tell before sending; `request()` refuses with `too-long`.
+
+## Signers
+
+A `RegbySigner` is `{ pubkey, signEvent, nip04, nip44 }` where either cipher
+may be null. `localSigner(key)` copies the key, so the caller can wipe its
+buffer at once; the client retains it until `close()`, so a relay's late AUTH
+challenge still gets a signature after the app disposed its own handle.
+
+## Envelopes
+
+One option, `envelope`, decides how requests travel:
+
+| `envelope` | events | signer needs | relays see |
+| --- | --- | --- | --- |
+| `'nip04'` (default) | kind 4 DMs | NIP-04, which most signers have | who talks to the broker, and the tags, codes included |
+| `'nip17'` | NIP-17 gift wraps from a one-time key | NIP-44 | only the recipient of each wrap |
+
+NIP-04 is the default because almost every signer can do it, extensions
+included. Set `envelope: 'nip17'` when relays should not learn who uses
+ReGBY. The client never switches on its own: a signer that lacks the cipher
+fails the call with `signer`. To use NIP-17 whenever the signer can, choose it
+yourself:
+
+```ts
+const signer = await nip07Signer();
+const regby = createRegbyClient({
+  signer,
+  broker: { pubkey: BROKER_PUBKEY }, // the broker's npub, listed at regby.org
+  relays: REGBY_REFERENCE_RELAYS,
+  clientName: 'my-app',
+  envelope: signer.nip44 === null ? 'nip04' : 'nip17',
+});
+```
+
+Each side picks its own: the broker answers in the envelope it was asked in,
+so a NIP-04 customer and a NIP-17 merchant still meet. Follow-ups (event 6)
+are NIP-17 either way, so sending or reading one needs NIP-44.
+
+## Testing your app
+
+```ts
+import { createRegbyClient, generateLocalSigner } from '@regby/sdk/client';
+import { createFakeBroker, createMemoryNetwork } from '@regby/sdk/testing';
+
+const network = createMemoryNetwork();
+const broker = createFakeBroker({ network });
+await broker.start();
+const regby = createRegbyClient({
+  signer: generateLocalSigner(),
+  broker: { pubkey: broker.pubkey },
+  relays: network.relays,
+  clientName: 'my-app-test',
+  envelope: 'nip04', // test with the envelope the app uses
+  pool: network.pool(),
+});
+```
+
+The memory relays behave like the reference DM relays where it matters (AUTH
+before reads, DMs only to their parties, size cap, `client` tag, one relay
+refusing gift wraps), and the fake broker follows the spec's state machine:
+retries, conflicts and their notices, expired, locked, busy. Use
+`broker.setBusy(true)`, `network.relay(url).setDown(true)` and
+`wedgeAuthFor(pubkey)` to test failure paths.
+
+## Runtime floors
+
+| runtime | floor |
+| --- | --- |
+| Node | 22.12 |
+| browsers | Chrome/Edge 85, Firefox 79, Safari 14.1 (iOS 14.5) |
+| React Native | 0.79 (Expo SDK 53) |
+| TypeScript | 5.0, `moduleResolution` `bundler` or `node16` |
+| nostr-tools | 2.23.0 |
+
+ESM only. On Node, `require()` of ESM works from 22.12.
+
+## License
+
+MIT

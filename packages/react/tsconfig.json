@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "types": [],
+    // Typecheck and tests read the SDK's source, so no build is needed first.
+    // The build (tsup.config.ts) clears this and links against the SDK's dist.
+    "paths": {
+      "@regby/sdk": ["../sdk/src/index.ts"],
+      "@regby/sdk/*": ["../sdk/src/*/index.ts", "../sdk/src/*.ts"]
+    }
+  },
+  "include": ["src", "test", "tsup.config.ts", "vitest.config.ts"]
+}

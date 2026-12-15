@@ -1,0 +1,35 @@
+{
+  "name": "regby-sdk-monorepo",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.6.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "pnpm --filter \"./packages/*\" build",
+    "typecheck": "tsc -p tsconfig.json && pnpm -r typecheck",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "check:package": "pnpm --filter \"./packages/*\" check:package",
+    "check:syntax": "node scripts/check-syntax.mjs",
+    "check": "pnpm build && pnpm typecheck && pnpm lint && pnpm test && pnpm check:package && pnpm check:syntax",
+    "changeset": "changeset",
+    "release": "pnpm build && changeset publish"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@changesets/cli": "^2.31.1",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.7",
+    "acorn": "^8.19.0",
+    "es-check": "^9.9.1",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.16.0",
+    "publint": "^0.3.25",
+    "tsup": "^8.5.1",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}

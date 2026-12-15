@@ -1,0 +1,24 @@
+{
+  "name": "example-vite-react",
+  "private": true,
+  "type": "module",
+  "description": "Merchant and customer side by side with @regby/react: in memory by default, or a live broker",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@regby/react": "workspace:*",
+    "@regby/sdk": "workspace:*",
+    "nostr-tools": "^2.26.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "vite": "^8.4.1"
+  }
+}

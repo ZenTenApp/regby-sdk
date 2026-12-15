@@ -1,0 +1,567 @@
+/**
+ * The ReGBY round trip over the DM relays: send a request to the broker and
+ * read the reply that names it in `e`, in the envelope the request used.
+ *
+ * Requests go out as NIP-17 gift wraps when the signer can seal (NIP-44), and
+ * as NIP-04 kind 4s otherwise. The subscription opens before the publish, so a
+ * fast reply cannot be missed. Nothing the relays say is trusted: a kind 4
+ * must be signed by the broker, a wrap sealed by it, and either must name the
+ * request in `e`.
+ */
+import type { Filter } from 'nostr-tools/filter';
+import { decode as decodeNip19 } from 'nostr-tools/nip19';
+import { SimplePool } from 'nostr-tools/pool';
+import { verifyEvent, type Event as NostrEvent, type VerifiedEvent } from 'nostr-tools/pure';
+
+import { decryptKind4Content, encryptKind4Content, kind4Template } from '../envelope/nip04';
+import { openWrap, wrapMessage } from '../envelope/nip17';
+import type { MatchStore } from '../match/store';
+import { isCode, normalizeCode } from '../protocol/code';
+import {
+  DEFAULT_BROKER_CLIENT_NAME,
+  DEFAULT_CLOCK_SKEW_SECONDS,
+  DEFAULT_EVENT_EXPIRY_SECONDS,
+  DEFAULT_MAX_EVENT_BYTES,
+  GIFT_WRAP_KIND,
+  HEX_PUBKEY_RE,
+  MAX_EXPIRY_SECONDS,
+  NIP04_KIND,
+} from '../protocol/constants';
+import { RegbyError, toRegbyError, type RelayFailure } from '../protocol/errors';
+import { codeExpiresAt } from '../protocol/expiry';
+import { CODE_TAG, FROM_TAG, INTENT_TAG, REPLY_INTENT, isFailureFor, type FailureIntent, type RequestIntent } from '../protocol/intents';
+import { assertRequestable, type RelayLimits } from '../protocol/limits';
+import { codeTagMismatch, hasTag, readCodeTag, readIntent, readPubkeyTag, relayTags } from '../protocol/tags';
+import { utf8Length } from '../protocol/text';
+import { systemClock, unixSeconds } from '../protocol/time';
+import type { ChatMessage, Cipher, RegbySigner } from '../types';
+import { TimeoutError, deferred, failingAs, throwIfAborted, withTimeout } from './async';
+import { DEFAULT_TIMEOUTS, SILENT_LOGGER } from './defaults';
+import type { BrokerMessage } from './messages';
+import { CodeSessionImpl } from './code-session';
+import { RelayGate } from './relays';
+import type {
+  AuthSigner,
+  ContentPolicy,
+  Envelope,
+  FollowUp,
+  FollowUpOptions,
+  CodeSession,
+  PoolSubscription,
+  Redeemed,
+  RegbyClient,
+  RegbyClientOptions,
+  RegbyLogger,
+  RegbyPool,
+  RegbyTimeouts,
+  RequestOptions,
+} from './types';
+
+/**
+ * How far before a NIP-17 request's stamp to read wraps from. A wrap shows
+ * neither author nor `e`, so replies are found by recipient and time, and the
+ * broker stamps them by its own clock, at most about a minute off this one.
+ */
+const WRAP_LOOKBACK_SECONDS = 120;
+
+/** Opened wraps kept per client: each NIP-17 subscription reads every wrap to this key. */
+const OPENED_WRAPS_MAX = 256;
+
+/** Only `redeem()` puts objects here, so a follow-up cannot be pointed at another merchant. */
+const issuedRedeems = new WeakSet<Redeemed>();
+
+/** A request ready to publish, and how its replies are found and read. */
+interface Outgoing {
+  event: VerifiedEvent;
+  /** What replies name in `e`: the kind 4's id, or the NIP-17 message's. */
+  id: string;
+  filter: Filter;
+  read: (event: NostrEvent) => Promise<BrokerMessage | null>;
+  /** NIP-17's sender copy; null for a kind 4, which its author reads as is. */
+  buildCopy: (() => Promise<VerifiedEvent>) | null;
+}
+
+interface Reply {
+  /** The broker's refusal, or null for the success reply. */
+  failure: FailureIntent | null;
+  tags: string[][];
+  /** Broker clock, unix seconds. */
+  createdAt: number;
+  /** Local epoch ms it arrived. */
+  receivedAt: number;
+  /** Plain text for a success, `""` for a failure. */
+  content: string;
+}
+
+interface SentRequest {
+  reply: Promise<Reply>;
+  createdAt: number;
+  id: string;
+  close: () => void;
+}
+
+/** The cache key of a wrap opened expecting `sender`, or anyone when null. */
+const openedKey = (wrapId: string, sender: string | null): string => `${wrapId}:${sender ?? '*'}`;
+
+function assertEnvironment(): void {
+  const scope = globalThis as { crypto?: { getRandomValues?: unknown }; TextEncoder?: unknown; TextDecoder?: unknown };
+  if (typeof scope.crypto?.getRandomValues !== 'function') {
+    throw new RegbyError('environment', {
+      message: 'crypto.getRandomValues is missing. On React Native, import react-native-get-random-values first.',
+    });
+  }
+  if (typeof scope.TextEncoder !== 'function' || typeof scope.TextDecoder !== 'function') {
+    throw new RegbyError('environment', {
+      message: 'TextEncoder or TextDecoder is missing. On bare React Native, add a UTF-8 TextDecoder polyfill.',
+    });
+  }
+}
+
+const ENVELOPES: readonly string[] = ['nip04', 'nip17'] satisfies Envelope[];
+
+/** The broker's key as the wire wants it, hex. Operators publish it as an npub. */
+function brokerHex(key: string): string {
+  if (HEX_PUBKEY_RE.test(key)) return key;
+  if (key.startsWith('npub1')) {
+    try {
+      const decoded = decodeNip19(key);
+      if (decoded.type === 'npub') return decoded.data;
+    } catch {
+      // A bad checksum or length: the TypeError below says what is wanted.
+    }
+  }
+  throw new TypeError('broker.pubkey must be an npub or 64 lowercase hex characters');
+}
+
+function validateOptions(options: RegbyClientOptions): void {
+  if (!HEX_PUBKEY_RE.test(options.signer.pubkey)) throw new TypeError('signer.pubkey must be 64 lowercase hex characters');
+  if (options.relays.length === 0) throw new TypeError('relays must name at least one relay');
+  if (!options.relays.every((url) => typeof url === 'string' && /^wss?:\/\//.test(url))) {
+    throw new TypeError('relays must be ws:// or wss:// URLs');
+  }
+  // Plain JS callers can still pass the retired 'auto'.
+  if (options.envelope !== undefined && !ENVELOPES.includes(options.envelope)) {
+    throw new TypeError("envelope must be 'nip04' or 'nip17'");
+  }
+  if (options.clientName.trim() === '') throw new TypeError('clientName must not be empty');
+  const expiry = options.eventExpirySeconds;
+  if (expiry !== undefined && (expiry <= 0 || expiry > MAX_EXPIRY_SECONDS)) {
+    throw new TypeError(`eventExpirySeconds must be within 1..${MAX_EXPIRY_SECONDS}`);
+  }
+}
+
+class Client implements RegbyClient {
+  readonly pubkey: string;
+  private readonly signer: RegbySigner;
+  private readonly brokerPubkey: string;
+  private readonly clockSkewSeconds: number;
+  private readonly relays: readonly string[];
+  private readonly clientName: string;
+  private readonly envelope: Envelope;
+  private readonly pool: RegbyPool;
+  private readonly ownPool: SimplePool | null;
+  private readonly gate: RelayGate;
+  private readonly contentPolicy: ContentPolicy | null;
+  private readonly matches: MatchStore | null;
+  private readonly limits: RelayLimits;
+  private readonly eventExpirySeconds: number;
+  private readonly strictCodeTag: boolean;
+  private readonly timeouts: RegbyTimeouts;
+  private readonly logger: RegbyLogger;
+  private readonly clock: () => number;
+  private readonly release: () => void;
+  private readonly onauth: AuthSigner;
+  private readonly subscriptions = new Set<PoolSubscription>();
+  /** Live code sessions: their timers would otherwise outlive the client. */
+  private readonly sessions = new Set<CodeSession>();
+  /** Opened wraps by id and expected sealer, so no wrap is decrypted twice: each decrypt may be an extension prompt. */
+  private readonly openedWraps = new Map<string, Promise<ChatMessage | null>>();
+  private closed = false;
+
+  constructor(options: RegbyClientOptions) {
+    assertEnvironment();
+    validateOptions(options);
+    this.signer = options.signer;
+    this.pubkey = options.signer.pubkey;
+    this.brokerPubkey = brokerHex(options.broker.pubkey);
+    this.clockSkewSeconds = options.broker.clockSkewSeconds ?? DEFAULT_CLOCK_SKEW_SECONDS;
+    this.relays = options.relays;
+    this.clientName = options.clientName;
+    this.envelope = options.envelope ?? 'nip04';
+    if (options.pool === undefined) {
+      const own = new SimplePool();
+      this.ownPool = own;
+      this.pool = own;
+    } else {
+      this.ownPool = null;
+      this.pool = options.pool;
+    }
+    this.contentPolicy = options.contentPolicy ?? null;
+    this.matches = options.matches ?? null;
+    this.limits = {
+      maxEventBytes: options.maxEventBytes ?? DEFAULT_MAX_EVENT_BYTES,
+      brokerClientName: options.broker.clientName ?? DEFAULT_BROKER_CLIENT_NAME,
+    };
+    this.eventExpirySeconds = options.eventExpirySeconds ?? DEFAULT_EVENT_EXPIRY_SECONDS;
+    this.strictCodeTag = options.strictCodeTag ?? true;
+    this.timeouts = { ...DEFAULT_TIMEOUTS, ...options.timeouts };
+    this.logger = options.logger ?? SILENT_LOGGER;
+    this.clock = options.clock ?? systemClock;
+    this.release = options.signer.retain?.() ?? (() => undefined);
+    this.onauth = (template) => this.signer.signEvent(template);
+    this.gate = new RelayGate(this.pool, this.onauth, this.timeouts, this.logger);
+  }
+
+  async request(text = '', options: RequestOptions = {}): Promise<CodeSession> {
+    assertRequestable(text, this.limits);
+    this.applyPolicy(text);
+    // Notices can reach a relay before the reply: hold them until the session exists.
+    const early: BrokerMessage[] = [];
+    let session: CodeSessionImpl | null = null;
+    const request = await this.send('request_regby_code', text, [], options, (message) => {
+      if (session === null) early.push(message);
+      else void session.receive(message);
+    });
+    try {
+      const reply = await request.reply;
+      if (reply.failure !== null) throw new RegbyError(reply.failure);
+      // The code travels only in its tag; the content is our own text echoed.
+      const code = readCodeTag(reply.tags);
+      if (code === undefined || !isCode(code)) throw new RegbyError('malformed');
+      const expiresAt = codeExpiresAt(request.createdAt, reply.createdAt, reply.receivedAt, this.clockSkewSeconds);
+      const live: CodeSessionImpl = new CodeSessionImpl({
+        code,
+        expiresAt,
+        requestId: request.id,
+        sentText: text,
+        strictCodeTag: this.strictCodeTag,
+        noticeGraceMs: this.timeouts.noticeGraceMs,
+        clock: this.clock,
+        logger: this.logger,
+        matches: this.matches,
+        // Its last timer, or stop(): the session is done with the client then.
+        closeSubscription: () => {
+          request.close();
+          this.sessions.delete(live);
+        },
+      });
+      session = live;
+      this.sessions.add(live);
+      for (const message of early) void live.receive(message);
+      return live;
+    } catch (err) {
+      request.close();
+      throw err;
+    }
+  }
+
+  async redeem(input: string | number, options: RequestOptions = {}): Promise<Redeemed> {
+    const code = normalizeCode(input);
+    if (code === null) throw new RegbyError('invalid-code');
+    // The broker reads the code from the tag alone; the content stays empty.
+    const request = await this.send('request_regby_content', '', [[CODE_TAG, code]], options);
+    try {
+      const reply = await request.reply;
+      if (codeTagMismatch(reply.tags, code, this.strictCodeTag)) throw new RegbyError('malformed');
+      if (reply.failure !== null) throw new RegbyError(reply.failure);
+      // A success always names the merchant; one without it broke protocol.
+      const from = readPubkeyTag(reply.tags, FROM_TAG);
+      if (from === null) throw new RegbyError('malformed');
+      this.applyPolicy(reply.content);
+      const redeemed = Object.freeze({ code, content: reply.content, from }) as Redeemed;
+      issuedRedeems.add(redeemed);
+      return redeemed;
+    } finally {
+      request.close();
+    }
+  }
+
+  async sendFollowUp(redeemed: Redeemed, content: string, options: RequestOptions = {}): Promise<void> {
+    const tags = followUpTags(redeemed);
+    this.assertOpen();
+    const nip44 = this.signer.nip44;
+    if (nip44 === null) throw new RegbyError('signer', { message: 'A follow-up is NIP-17 and needs a NIP-44 signer' });
+    throwIfAborted(options.signal);
+    const { urls, failures: unready } = await this.readyRelays();
+    throwIfAborted(options.signal);
+    const createdAt = unixSeconds(this.clock());
+    const { wrap, buildCopy } = await failingAs('signer', () =>
+      wrapMessage(this.signer, nip44, redeemed.from, { created_at: createdAt, tags, content }, this.wrapTags(createdAt)),
+    );
+    if (utf8Length(JSON.stringify(wrap)) > this.limits.maxEventBytes) throw new RegbyError('too-long');
+    const published = await this.gate.publish(urls, wrap);
+    if (published.accepted === 0) throw new RegbyError('not-published', { relayFailures: [...unready, ...published.failures] });
+    void this.publishCopy(urls, buildCopy);
+  }
+
+  listenFollowUps(listener: (followUp: FollowUp) => void, options: FollowUpOptions = {}): () => void {
+    this.assertOpen();
+    const nip44 = this.signer.nip44;
+    let cancelled = false;
+    let closeSub: (() => void) | null = null;
+    const fail = (err: unknown): void => {
+      if (!cancelled) options.onError?.(toRegbyError(err));
+    };
+    if (nip44 === null) {
+      fail(new RegbyError('signer', { message: 'Follow-ups are NIP-17 and need a NIP-44 signer' }));
+      return () => undefined;
+    }
+    const since = options.since ?? unixSeconds(this.clock()) - WRAP_LOOKBACK_SECONDS;
+    const deliver = async (wrap: NostrEvent): Promise<void> => {
+      const message = await this.openOnce(nip44, wrap, null);
+      if (message === null || message.pubkey === this.pubkey || message.pubkey === this.brokerPubkey) return;
+      // Event 6 carries a code and no intent: it is not addressed to the broker.
+      const code = readCodeTag(message.tags);
+      if (code === undefined || !isCode(code) || readIntent(message.tags) !== undefined) return;
+      const match = this.matches === null ? null : await this.matches.recognize(message);
+      if (!cancelled) listener({ message, code, match });
+    };
+    this.readyRelays().then(({ urls }) => {
+      if (cancelled) return;
+      closeSub = this.subscribe(urls, { kinds: [GIFT_WRAP_KIND], '#p': [this.pubkey], since }, (wrap) => {
+        deliver(wrap).catch(fail);
+      });
+    }, fail);
+    return () => {
+      cancelled = true;
+      closeSub?.();
+    };
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const session of [...this.sessions]) session.stop();
+    for (const sub of this.subscriptions) sub.close();
+    this.subscriptions.clear();
+    this.ownPool?.destroy();
+    this.release();
+  }
+
+  /**
+   * Publish one request and hand back its reply. `onNotice` sees every other
+   * message the broker sends naming this request: a merchant's notices.
+   */
+  private async send(
+    intent: RequestIntent,
+    plaintext: string,
+    extraTags: string[][],
+    { signal }: RequestOptions,
+    onNotice?: (message: BrokerMessage) => void,
+  ): Promise<SentRequest> {
+    this.assertOpen();
+    throwIfAborted(signal);
+    const cipher = this.envelopeCipher();
+    const { urls, failures: unready } = await this.readyRelays();
+    throwIfAborted(signal);
+    const createdAt = unixSeconds(this.clock());
+    const tags = [['p', this.brokerPubkey], [INTENT_TAG, intent], ...extraTags];
+    const outgoing =
+      this.envelope === 'nip17'
+        ? await this.wrapRequest(cipher, createdAt, tags, plaintext)
+        : await this.kind4Request(cipher, createdAt, tags, plaintext);
+
+    const replied = deferred<Reply>();
+    let answered = false;
+    const onMessage = (message: BrokerMessage): void => {
+      if (!hasTag(message.tags, 'e', outgoing.id)) return;
+      const replyIntent = readIntent(message.tags);
+      if (replyIntent === undefined) return;
+      const failure = isFailureFor(intent, replyIntent) ? replyIntent : null;
+      if (replyIntent !== REPLY_INTENT[intent] && failure === null) {
+        onNotice?.(message);
+        return;
+      }
+      if (answered) return;
+      answered = true;
+      const reply = { failure, tags: message.tags, createdAt: message.createdAt, receivedAt: this.clock() };
+      if (failure !== null) {
+        replied.resolve({ ...reply, content: '' });
+        return;
+      }
+      message.text().then(
+        (content) => replied.resolve({ ...reply, content }),
+        (err: unknown) => replied.reject(new RegbyError('malformed', { cause: err })),
+      );
+    };
+
+    const seen = new Set<string>();
+    const close = this.subscribe(urls, outgoing.filter, (event) => {
+      if (seen.has(event.id)) return;
+      seen.add(event.id);
+      outgoing.read(event).then(
+        (message) => {
+          if (message !== null) onMessage(message);
+        },
+        () => undefined,
+      );
+    });
+
+    const onAbort = (): void => replied.reject(new RegbyError('aborted', { cause: signal?.reason }));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const reply = withTimeout(replied.promise, this.timeouts.requestMs)
+      .catch((err: unknown) => {
+        throw err instanceof TimeoutError ? new RegbyError('timeout') : err;
+      })
+      .finally(() => signal?.removeEventListener('abort', onAbort));
+    // The broker can answer before the publish settles: observe the reply now,
+    // or an early refusal is an unhandled rejection.
+    reply.catch(() => undefined);
+
+    const { accepted, failures } = await this.gate.publish(urls, outgoing.event);
+    this.logger.debug('Request published', { intent, envelope: this.envelope, relays: urls.length, accepted });
+    if (accepted === 0) {
+      close();
+      throw new RegbyError('not-published', { relayFailures: [...unready, ...failures] });
+    }
+    // Only for a request that went out, and only once its reply settles, so an
+    // extension's prompts for the copy hold back neither request nor answer.
+    const { buildCopy } = outgoing;
+    if (buildCopy !== null) {
+      const sendCopy = (): void => void this.publishCopy(urls, buildCopy);
+      reply.then(sendCopy, sendCopy);
+    }
+    return { reply, createdAt, id: outgoing.id, close };
+  }
+
+  /** A NIP-04 kind 4 request. Empty content is never encrypted. */
+  private async kind4Request(nip04: Cipher, createdAt: number, tags: string[][], plaintext: string): Promise<Outgoing> {
+    const broker = this.brokerPubkey;
+    const content = await failingAs('signer', () => encryptKind4Content(nip04, broker, plaintext));
+    const event = await failingAs('signer', () =>
+      this.signer.signEvent(kind4Template(createdAt, [...tags, ...this.wrapTags(createdAt)], content)),
+    );
+    const maxLength = this.limits.maxEventBytes;
+    return {
+      event,
+      id: event.id,
+      buildCopy: null,
+      filter: { kinds: [NIP04_KIND], authors: [broker], '#p': [this.pubkey], '#e': [event.id] },
+      // The relay filter is not a trust boundary, and a shared pool may not verify.
+      read: (incoming) => {
+        if (incoming.kind !== NIP04_KIND || incoming.pubkey !== broker || !verifyEvent(incoming)) return Promise.resolve(null);
+        return Promise.resolve({
+          id: incoming.id,
+          tags: incoming.tags,
+          createdAt: incoming.created_at,
+          text: () => decryptKind4Content(nip04, broker, incoming.content, maxLength),
+        });
+      },
+    };
+  }
+
+  /** A NIP-17 request: the message sealed by the signer, wrapped by a one-time key. */
+  private async wrapRequest(nip44: Cipher, createdAt: number, tags: string[][], plaintext: string): Promise<Outgoing> {
+    const template = { created_at: createdAt, tags, content: plaintext };
+    const { wrap, message, buildCopy } = await failingAs('signer', () =>
+      wrapMessage(this.signer, nip44, this.brokerPubkey, template, this.wrapTags(createdAt)),
+    );
+    return {
+      event: wrap,
+      id: message.id,
+      buildCopy,
+      // A wrap shows neither author nor `e`: read every wrap to this key from
+      // around the request, and keep those the broker sealed.
+      filter: { kinds: [GIFT_WRAP_KIND], '#p': [this.pubkey], since: createdAt - WRAP_LOOKBACK_SECONDS },
+      read: async (incoming) => {
+        const opened = await this.openOnce(nip44, incoming, this.brokerPubkey);
+        if (opened === null) return null;
+        return { id: opened.id, tags: opened.tags, createdAt: opened.created_at, text: () => Promise.resolve(opened.content) };
+      },
+    };
+  }
+
+  private openOnce(nip44: Cipher, wrap: NostrEvent, sender: string | null): Promise<ChatMessage | null> {
+    const key = openedKey(wrap.id, sender);
+    const known = this.openedWraps.get(key);
+    if (known !== undefined) return known;
+    const opened = openWrap(nip44, wrap, {
+      recipient: this.pubkey,
+      sender,
+      maxContentLength: this.limits.maxEventBytes,
+    });
+    this.remember(key, opened);
+    return opened;
+  }
+
+  private remember(key: string, opened: Promise<ChatMessage | null>): void {
+    this.openedWraps.set(key, opened);
+    if (this.openedWraps.size <= OPENED_WRAPS_MAX) return;
+    // Oldest out first: a Map iterates in insertion order.
+    const oldest = this.openedWraps.keys().next();
+    if (oldest.done !== true) this.openedWraps.delete(oldest.value);
+  }
+
+  /** Publish a sender copy. Only the user's other clients read it, so a failure costs the copy alone. */
+  private async publishCopy(urls: readonly string[], buildCopy: () => Promise<VerifiedEvent>): Promise<void> {
+    const copy = await buildCopy().catch(() => null);
+    if (copy === null || this.closed) return;
+    // It comes back on reply filters; it is our own, so mark it opened as nothing.
+    for (const sender of [this.brokerPubkey, null]) this.remember(openedKey(copy.id, sender), Promise.resolve(null));
+    await this.gate.publish(urls, copy);
+  }
+
+  private subscribe(urls: string[], filter: Filter, onevent: (event: NostrEvent) => void): () => void {
+    const sub = this.pool.subscribeMany(urls, filter, { onevent, onauth: this.onauth });
+    this.subscriptions.add(sub);
+    let open = true;
+    return () => {
+      if (!open) return;
+      open = false;
+      this.subscriptions.delete(sub);
+      sub.close();
+    };
+  }
+
+  /** The cipher the configured envelope needs. No fallback: the app chose what relays may see. */
+  private envelopeCipher(): Cipher {
+    if (this.envelope === 'nip17') {
+      if (this.signer.nip44 === null) throw new RegbyError('signer', { message: 'The nip17 envelope needs a signer with NIP-44; set envelope to nip04 for one without' });
+      return this.signer.nip44;
+    }
+    if (this.signer.nip04 === null) throw new RegbyError('signer', { message: 'The nip04 envelope needs a signer with NIP-04; set envelope to nip17 for one without' });
+    return this.signer.nip04;
+  }
+
+  /** The relays usable now, and why the rest are not: a later `not-published` reports both. */
+  private async readyRelays(): Promise<{ urls: string[]; failures: RelayFailure[] }> {
+    const { ready, failures } = await this.gate.ready(this.relays);
+    if (ready.length === 0) throw new RegbyError('no-relay', { relayFailures: failures });
+    this.assertOpen();
+    return { urls: ready, failures };
+  }
+
+  private wrapTags(createdAt: number): string[][] {
+    return relayTags(createdAt + this.eventExpirySeconds, this.clientName);
+  }
+
+  private applyPolicy(text: string): void {
+    if (this.contentPolicy === null) return;
+    try {
+      this.contentPolicy.check(text);
+    } catch (err) {
+      throw new RegbyError('content-policy', { cause: err });
+    }
+  }
+
+  private assertOpen(): void {
+    if (this.closed) throw new RegbyError('closed');
+  }
+}
+
+/** A ReGBY client for one signed-in identity. Close it on sign-out. */
+export function createRegbyClient(options: RegbyClientOptions): RegbyClient {
+  return new Client(options);
+}
+
+/**
+ * Event 6's tags: `p` the redeem's merchant and the code it redeemed. For an
+ * app that sends follow-ups through its own DM stack; NIP-17 only.
+ */
+export function followUpTags(redeemed: Redeemed): string[][] {
+  if (!issuedRedeems.has(redeemed)) throw new TypeError('A follow-up takes a Redeemed returned by redeem()');
+  return [
+    ['p', redeemed.from],
+    [CODE_TAG, redeemed.code],
+  ];
+}
