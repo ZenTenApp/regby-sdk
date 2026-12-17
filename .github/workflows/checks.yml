@@ -10,25 +10,44 @@ permissions:
 
 jobs:
   check:
-    name: check (node ${{ matrix.node }})
+    name: check (node 24)
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # The engines floor and the current line.
-        node: ['22.12', '24']
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node }}
+          node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # build, typecheck, lint, test, publint and attw, browser floor
       - run: pnpm check
       - name: example (memory network, built packages)
         run: pnpm --filter example-node-cli start
+
+  node-floor:
+    name: node floor (22.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      # pnpm 11 itself needs Node 22.13, so install and build on 24, then
+      # run the shipped code on the engines floor without pnpm.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12'
+      # @regby/react's tests need jsdom, which needs Node 22.22; the hooks run
+      # in browsers and React Native, not on Node, so the SDK's suffice here.
+      - run: node_modules/.bin/vitest run --project sdk
+      - name: example (memory network, built packages)
+        working-directory: examples/node-cli
+        run: node --experimental-strip-types src/demo.ts
 
   floor:
     name: floor (nostr-tools 2.23.0, React 18)
@@ -38,7 +57,7 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.12'
+          node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # The lowest peer versions the packages declare, in place of the dev ones.

@@ -15,7 +15,7 @@ publint, attw, browser floor.
 | phase | done | open |
 | --- | --- | --- |
 | 0. Setup | | npm `@regby` org, `ZenTenApp/regby-sdk` repo |
-| 1. Scaffold | pnpm workspace, strict TS, tsup, vitest projects, ESLint (`strictTypeChecked`, platform globals banned in shipped code), changesets config, publint, attw, `.github/workflows/checks.yml` (Node 22.12 and 24, floor job), `AGENTS.md` | size-limit, verdaccio dry run, CI not yet run on GitHub |
+| 1. Scaffold | pnpm workspace, strict TS, tsup, vitest projects, ESLint (`strictTypeChecked`, platform globals banned in shipped code), changesets config, publint, attw, `.github/workflows/checks.yml` (Node 24; the SDK's tests and the example on Node 22.12, built on 24 since pnpm 11 needs 22.13; peer floor job), `AGENTS.md` | size-limit, verdaccio dry run, CI not yet run on GitHub |
 | 2. Protocol and envelopes | `protocol/*`, `envelope/*`, ported web and middleware tests, size threshold recomputed by test (1027 bytes) | `vectors/*.json`, browser and Hermes runs |
 | 3. Client | `createRegbyClient`, `CodeSession`, relay gate (bounded AUTH, wedge recovery), signers, `ContentPolicy`, abort, logger, shared pool; `@regby/sdk/testing` memory relays and fake broker; full flows in both envelopes | CI against the real middleware e2e harness |
 | 4. Match records and event 6 | match store, record on event 5, forget on conflict, `sendFollowUp` (unforgeable `Redeemed`), `listenFollowUps` with recognition | |
