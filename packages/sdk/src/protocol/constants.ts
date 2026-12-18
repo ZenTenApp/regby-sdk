@@ -9,7 +9,7 @@
  * regby-middleware `docs/spec.md`. Bumped with the minor version whenever
  * the wire changes.
  */
-export const PROTOCOL_REVISION = '2026-12-07';
+export const PROTOCOL_REVISION = '2026-12-18';
 
 /** NIP-04 encrypted DM. */
 export const NIP04_KIND = 4;

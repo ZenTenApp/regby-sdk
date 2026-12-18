@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Event as NostrEvent } from 'nostr-tools/pure';
 import { npubEncode } from 'nostr-tools/nip19';
 
-import { relayTags, wrapMessage } from '../src/index';
+import { DEFAULT_MAX_TEXT_JSON_BYTES, relayTags, wrapMessage } from '../src/index';
 import { formatCode, generateLocalSigner, type Redeemed } from '../src/client/index';
 import { createMatchStore } from '../src/match/store';
 import type { FollowUp } from '../src/client/types';
@@ -69,6 +69,32 @@ describe.each([
     const snapshot = await waitForSnapshot(session, (s) => s.phase === 'redeemed');
     expect(snapshot.customer).toBe(customer.pubkey);
   });
+
+  it("carries the longest text that fits, every event within the relays' cap", async () => {
+    // The text limit is measured on the broker's largest reply alone; the
+    // request carries a nonce that reply does not, so it must fit as well.
+    const { client } = await setup();
+    const merchant = client({ envelope });
+    // The two quotes JSON adds are part of the threshold.
+    const longest = 'x'.repeat(DEFAULT_MAX_TEXT_JSON_BYTES - 2);
+    const session = await merchant.request(longest);
+    const redeemed = await client({ envelope }).redeem(session.getSnapshot().code);
+    expect(redeemed.content).toBe(longest);
+    await waitForSnapshot(session, (s) => s.phase === 'redeemed');
+  });
+
+  it('mints a new code for the same text asked again within the second', async () => {
+    // One frozen second: the broker answers a request id once, so two
+    // requests alike in text and stamp must still differ in id.
+    const now = Date.now();
+    const { client } = await setup({ clock: () => now });
+    const merchant = client({ envelope });
+    for (const text of [TEXT, '']) {
+      const first = await merchant.request(text);
+      const second = await merchant.request(text);
+      expect(second.getSnapshot().code).not.toBe(first.getSnapshot().code);
+    }
+  });
 });
 
 describe('envelopes', () => {
@@ -115,7 +141,10 @@ describe('envelopes', () => {
 
   it('refuses options the client cannot use', async () => {
     const { client, broker } = await setup();
-    expect(() => client({ broker: { pubkey: `${npubEncode(broker.pubkey).slice(0, -1)}x` } })).toThrow(TypeError);
+    const npub = npubEncode(broker.pubkey);
+    // Swap the last checksum character for another, whatever the random key made it.
+    const badChecksum = `${npub.slice(0, -1)}${npub.endsWith('x') ? 'q' : 'x'}`;
+    expect(() => client({ broker: { pubkey: badChecksum } })).toThrow(TypeError);
     expect(() => client({ broker: { pubkey: broker.pubkey.toUpperCase() } })).toThrow(TypeError);
     const relayObjects = [{ url: 'wss://dm1.regby.test' }] as unknown as string[];
     expect(() => client({ relays: relayObjects })).toThrow(TypeError);

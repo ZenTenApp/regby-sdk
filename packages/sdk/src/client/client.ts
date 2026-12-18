@@ -31,7 +31,7 @@ import { RegbyError, toRegbyError, type RelayFailure } from '../protocol/errors'
 import { codeExpiresAt } from '../protocol/expiry';
 import { CODE_TAG, FROM_TAG, INTENT_TAG, REPLY_INTENT, isFailureFor, type FailureIntent, type RequestIntent } from '../protocol/intents';
 import { assertRequestable, type RelayLimits } from '../protocol/limits';
-import { codeTagMismatch, hasTag, readCodeTag, readIntent, readPubkeyTag, relayTags } from '../protocol/tags';
+import { codeTagMismatch, hasTag, nonceTag, readCodeTag, readIntent, readPubkeyTag, relayTags } from '../protocol/tags';
 import { utf8Length } from '../protocol/text';
 import { systemClock, unixSeconds } from '../protocol/time';
 import type { ChatMessage, Cipher, RegbySigner } from '../types';
@@ -355,7 +355,7 @@ class Client implements RegbyClient {
     const { urls, failures: unready } = await this.readyRelays();
     throwIfAborted(signal);
     const createdAt = unixSeconds(this.clock());
-    const tags = [['p', this.brokerPubkey], [INTENT_TAG, intent], ...extraTags];
+    const tags = [['p', this.brokerPubkey], [INTENT_TAG, intent], ...extraTags, nonceTag()];
     const outgoing =
       this.envelope === 'nip17'
         ? await this.wrapRequest(cipher, createdAt, tags, plaintext)

@@ -1,6 +1,8 @@
 /** Reading and building the tags every ReGBY event carries. */
+import { bytesToHex } from 'nostr-tools/utils';
+
 import { HEX_PUBKEY_RE } from './constants';
-import { CODE_TAG, INTENT_TAG, type BrokerIntent } from './intents';
+import { CODE_TAG, INTENT_TAG, NONCE_TAG, type BrokerIntent } from './intents';
 
 export type Tags = readonly (readonly string[])[];
 
@@ -49,6 +51,15 @@ export function relayTags(expiresAt: number, clientName: string): string[][] {
     ['expiration', String(expiresAt)],
     ['client', clientName],
   ];
+}
+
+/**
+ * A fresh `regby_nonce` tag, 128 random bits: unique across every device on
+ * one key. Without it the same request sent again within a second repeats an
+ * id the broker has handled, and the asker reads the earlier reply.
+ */
+export function nonceTag(): string[] {
+  return [NONCE_TAG, bytesToHex(crypto.getRandomValues(new Uint8Array(16)))];
 }
 
 /** The tags every broker reply opens with: its recipient, the request it answers, its intent. */
