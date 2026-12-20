@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 
 import { useRegbyClient } from './context';
 import { useAction, type RequestStatus } from './request';
+import { noSubscription, useStoreSnapshot } from './store';
 
 const requestWith = (client: RegbyClient, signal: AbortSignal, text = ''): Promise<CodeSession> =>
   client.request(text, { signal });
@@ -21,7 +22,6 @@ const sendWith = (client: RegbyClient, signal: AbortSignal, redeemed: Redeemed, 
   client.sendFollowUp(redeemed, content, { signal }).then(() => true as const);
 const stopSession = (session: CodeSession): void => session.stop();
 const keep = (): void => undefined;
-const noSubscription = (): (() => void) => () => undefined;
 
 export interface UseRequestResult {
   status: RequestStatus;
@@ -44,12 +44,7 @@ export function useRequest(): UseRequestResult {
 
 /** A code session's snapshot, re-rendering on every notice and on expiry. */
 export function useCodeSession(session: CodeSession | null): CodeSnapshot | null {
-  const subscribe = useCallback(
-    (listener: () => void) => (session === null ? noSubscription() : session.subscribe(listener)),
-    [session],
-  );
-  const getSnapshot = useCallback(() => session?.getSnapshot() ?? null, [session]);
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return useStoreSnapshot(session, null);
 }
 
 export interface UseRedeemResult {

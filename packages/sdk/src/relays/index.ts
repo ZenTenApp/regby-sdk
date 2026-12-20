@@ -1,3 +1,5 @@
+import type { BrokerSource } from '../broker-key/types';
+
 /**
  * The reference DM relays: NIP-42 AUTH, `client` tag required, NIP-40
  * expiration capped at 72 h, events capped at 4096 bytes. Both take either
@@ -11,3 +13,35 @@
  * scan their bundle for relay hosts and fail on any not on their list.
  */
 export const REGBY_REFERENCE_RELAYS: readonly string[] = ['wss://dm1.zentext.me', 'wss://dm2.nostr.box'];
+
+/** Relays that carry the signpost profiles' kind 0: profile indexers, not DM relays. */
+const SIGNPOST_RELAYS: readonly string[] = ['wss://purplepag.es', 'wss://relay.primal.net', 'wss://relay.snort.social'];
+
+/**
+ * Where the public broker's key is published, for `@regby/sdk/broker-key`:
+ * a NIP-05 name on two domains, and a profile whose `about` names the key.
+ * Any two that agree decide it, so one compromised domain or profile can
+ * neither swap the key nor, alone, block it.
+ */
+export const REGBY_BROKER_SOURCES: readonly BrokerSource[] = [
+  { kind: 'nip05', label: 'regby@regby.org', address: 'regby@regby.org' },
+  { kind: 'nip05', label: 'regby@nostr.box', address: 'regby@nostr.box' },
+  {
+    kind: 'profile',
+    label: 'Alice for ReGBY',
+    npub: 'npub1jttzggaszvtnky6mdkh89934ss9230xkddrzzkz0tw8yd5ksuryq2pvu3x',
+    relays: SIGNPOST_RELAYS,
+  },
+];
+
+/** The same three places for the staging broker. */
+export const REGBY_STAGING_BROKER_SOURCES: readonly BrokerSource[] = [
+  { kind: 'nip05', label: 'regby-staging@regby.org', address: 'regby-staging@regby.org' },
+  { kind: 'nip05', label: 'regby-staging@nostr.box', address: 'regby-staging@nostr.box' },
+  {
+    kind: 'profile',
+    label: 'Alice for ReGBY Staging',
+    npub: 'npub12qu4lrvzgahv5lmsn8pdx20fysz206fh2ga2fmd75kxehrhlluyqvq43tu',
+    relays: SIGNPOST_RELAYS,
+  },
+];

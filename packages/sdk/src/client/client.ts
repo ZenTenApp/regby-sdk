@@ -9,7 +9,6 @@
  * request in `e`.
  */
 import type { Filter } from 'nostr-tools/filter';
-import { decode as decodeNip19 } from 'nostr-tools/nip19';
 import { SimplePool } from 'nostr-tools/pool';
 import { verifyEvent, type Event as NostrEvent, type VerifiedEvent } from 'nostr-tools/pure';
 
@@ -31,6 +30,7 @@ import { RegbyError, toRegbyError, type RelayFailure } from '../protocol/errors'
 import { codeExpiresAt } from '../protocol/expiry';
 import { CODE_TAG, FROM_TAG, INTENT_TAG, REPLY_INTENT, isFailureFor, type FailureIntent, type RequestIntent } from '../protocol/intents';
 import { assertRequestable, type RelayLimits } from '../protocol/limits';
+import { npubToHex } from '../protocol/npub';
 import { codeTagMismatch, hasTag, nonceTag, readCodeTag, readIntent, readPubkeyTag, relayTags } from '../protocol/tags';
 import { utf8Length } from '../protocol/text';
 import { systemClock, unixSeconds } from '../protocol/time';
@@ -122,14 +122,8 @@ const ENVELOPES: readonly string[] = ['nip04', 'nip17'] satisfies Envelope[];
 /** The broker's key as the wire wants it, hex. Operators publish it as an npub. */
 function brokerHex(key: string): string {
   if (HEX_PUBKEY_RE.test(key)) return key;
-  if (key.startsWith('npub1')) {
-    try {
-      const decoded = decodeNip19(key);
-      if (decoded.type === 'npub') return decoded.data;
-    } catch {
-      // A bad checksum or length: the TypeError below says what is wanted.
-    }
-  }
+  const hex = npubToHex(key);
+  if (hex !== null) return hex;
   throw new TypeError('broker.pubkey must be an npub or 64 lowercase hex characters');
 }
 

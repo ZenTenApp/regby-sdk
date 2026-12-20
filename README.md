@@ -8,7 +8,7 @@ default, or NIP-17 gift wraps with `envelope: 'nip17'`
 
 | package | |
 | --- | --- |
-| [`@regby/sdk`](packages/sdk) | protocol, client, signers, match store, testing kit |
+| [`@regby/sdk`](packages/sdk) | protocol, client, broker key lookup, signers, match store, testing kit |
 | [`@regby/react`](packages/react) | hooks for React and React Native |
 
 A short example for each platform:

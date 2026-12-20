@@ -54,6 +54,10 @@
       "types": "./dist/relays.d.ts",
       "default": "./dist/relays.js"
     },
+    "./broker-key": {
+      "types": "./dist/broker-key.d.ts",
+      "default": "./dist/broker-key.js"
+    },
     "./testing": {
       "types": "./dist/testing.d.ts",
       "default": "./dist/testing.js"
@@ -76,6 +80,9 @@
       ],
       "relays": [
         "./dist/relays.d.ts"
+      ],
+      "broker-key": [
+        "./dist/broker-key.d.ts"
       ],
       "testing": [
         "./dist/testing.d.ts"

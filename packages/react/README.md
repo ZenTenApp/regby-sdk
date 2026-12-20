@@ -14,18 +14,21 @@ The app owns the client: create it for the signed-in identity, close it on
 sign-out, and hand it to the provider. `null` means signed out.
 
 ```tsx
-import { RegbyProvider } from '@regby/react';
+import { RegbyProvider, useBrokerKey } from '@regby/react';
 import { createRegbyClient, type RegbyClient, type RegbySigner } from '@regby/sdk/client';
-import { REGBY_REFERENCE_RELAYS } from '@regby/sdk/relays';
+import { REGBY_BROKER_SOURCES, REGBY_REFERENCE_RELAYS } from '@regby/sdk/relays';
 import { useEffect, useState, type ReactNode } from 'react';
 
 function Regby({ signer, children }: { signer: RegbySigner | null; children: ReactNode }) {
+  // Two of the broker's three published sources must name the same key.
+  const broker = useBrokerKey(REGBY_BROKER_SOURCES);
+  const brokerPubkey = broker.status === 'resolved' ? broker.pubkey : null;
   const [client, setClient] = useState<RegbyClient | null>(null);
   useEffect(() => {
-    if (signer === null) return;
+    if (signer === null || brokerPubkey === null) return;
     const regby = createRegbyClient({
       signer,
-      broker: { pubkey: BROKER_PUBKEY }, // the broker's npub, listed at regby.org
+      broker: { pubkey: brokerPubkey },
       relays: REGBY_REFERENCE_RELAYS,
       clientName: 'my-app',
       envelope: 'nip04', // the default; 'nip17' hides who talks to the broker
@@ -35,10 +38,17 @@ function Regby({ signer, children }: { signer: RegbySigner | null; children: Rea
       regby.close();
       setClient(null);
     };
-  }, [signer]);
+  }, [signer, brokerPubkey]);
+  if (broker.status === 'mismatch') return <p role="alert">Broker keys do not match ({broker.sources.join(', ')}).</p>;
+  if (broker.status === 'failed') return <p role="alert">Could not verify the broker. Reload to try again.</p>;
   return <RegbyProvider client={client}>{children}</RegbyProvider>;
 }
 ```
+
+`useBrokerKey` asks once per mount and holds the key in memory only; see
+[The broker's key](../sdk#the-brokers-key) for the verdicts and what each asks
+of the app. Mount it where it lives as long as the session (the app root), and
+pass `sources` as a module constant.
 
 ## Merchant
 
@@ -118,6 +128,7 @@ export function Pair() {
 | `useRedeem()` | `{ redeem, redeemed, status, error, reset }` | customer: `redeem(input)`, the code as typed or as a number, resolves with the [`Redeemed`](../sdk#redeemed), or null on failure |
 | `useSendFollowUp()` | `{ send, status, error, reset }` | customer: `send(redeemed, text)` resolves true once a relay took it |
 | `useFollowUps(listener, { since, onError })` | `void` | merchant: calls `listener` with each [`FollowUp`](../sdk#followup) while mounted |
+| `useBrokerKey(sources, { quorum, timeoutMs, fetch, pool })` | `BrokerKey` | the broker's key by quorum: `resolving`, then `resolved` (`pubkey`, `by`, `against`), `mismatch` or `failed` |
 | `useRegbyClient()` | `RegbyClient \| null` | the provider's client, null while signed out; throws outside a `RegbyProvider` |
 
 The action hooks share these fields:

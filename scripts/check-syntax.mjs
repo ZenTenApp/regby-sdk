@@ -20,6 +20,7 @@ const ENTRIES = {
   'sdk-signers-nip07': 'packages/sdk/dist/signers/nip07.js',
   'sdk-match': 'packages/sdk/dist/match.js',
   'sdk-relays': 'packages/sdk/dist/relays.js',
+  'sdk-broker-key': 'packages/sdk/dist/broker-key.js',
   'sdk-testing': 'packages/sdk/dist/testing.js',
   react: 'packages/react/dist/index.js',
 };

@@ -14,12 +14,17 @@ npm install @regby/sdk nostr-tools
 ## Quick start
 
 ```ts
+import { resolveBrokerKey } from '@regby/sdk/broker-key';
 import { createRegbyClient, formatCode, localSigner } from '@regby/sdk/client';
-import { REGBY_REFERENCE_RELAYS } from '@regby/sdk/relays';
+import { REGBY_BROKER_SOURCES, REGBY_REFERENCE_RELAYS } from '@regby/sdk/relays';
+
+// Two of the broker's three published sources must name the same key.
+const broker = await resolveBrokerKey(REGBY_BROKER_SOURCES);
+if (broker.status !== 'resolved') throw new Error(`no broker key: ${broker.status}`);
 
 const regby = createRegbyClient({
   signer: localSigner(secretKey), // or await nip07Signer(), or your own RegbySigner
-  broker: { pubkey: BROKER_PUBKEY }, // the broker's npub, listed at regby.org
+  broker: { pubkey: broker.pubkey },
   relays: REGBY_REFERENCE_RELAYS,
   clientName: 'my-app', // the DM relays refuse writes without a client tag
   envelope: 'nip04', // the default; 'nip17' hides who talks to the broker, see Envelopes
@@ -71,7 +76,7 @@ import { nip07Signer } from '@regby/sdk/signers/nip07';
 
 const regby = createRegbyClient({
   signer: await nip07Signer(), // reads window.nostr
-  broker: { pubkey: BROKER_PUBKEY }, // the broker's npub, listed at regby.org
+  broker: { pubkey: BROKER_PUBKEY }, // from resolveBrokerKey, see The broker's key
   relays: REGBY_REFERENCE_RELAYS,
   clientName: 'my-app',
   envelope: 'nip04', // the default, and what most extensions can do; see Envelopes
@@ -190,7 +195,7 @@ if (key === undefined) throw new Error('MERCHANT_SECRET_KEY is not set');
 
 const regby = createRegbyClient({
   signer: localSigner(hexToBytes(key)),
-  broker: { pubkey: BROKER_PUBKEY }, // the broker's npub, listed at regby.org
+  broker: { pubkey: BROKER_PUBKEY }, // from resolveBrokerKey, see The broker's key
   relays: REGBY_REFERENCE_RELAYS,
   clientName: 'my-app',
   envelope: 'nip04', // the default; a local key can do 'nip17' too
@@ -238,8 +243,78 @@ if (message !== null) {
 | `@regby/sdk/signers` | `localSigner`, `generateLocalSigner` | key held as an owned copy, zeroed on release |
 | `@regby/sdk/signers/nip07` | `nip07Signer(window.nostr)` | re-verifies every signature the extension returns |
 | `@regby/sdk/match` | `createMatchStore` | remembers who redeemed which code |
-| `@regby/sdk/relays` | `REGBY_REFERENCE_RELAYS` | its own entry so relay hosts ship only in apps that import it |
+| `@regby/sdk/broker-key` | `resolveBrokerKey`, `lookupBrokerKey`, `checkBrokerSources` | the broker's key from its published sources, by quorum |
+| `@regby/sdk/relays` | `REGBY_REFERENCE_RELAYS`, `REGBY_BROKER_SOURCES`, `REGBY_STAGING_BROKER_SOURCES` | its own entry so relay hosts ship only in apps that import it |
 | `@regby/sdk/testing` | `createMemoryNetwork`, `createFakeBroker` | the whole exchange in memory, for app tests |
+
+## The broker's key
+
+The client trusts whatever key `broker.pubkey` names: the broker reads every
+text and decides who gets it. So the key is not pinned in the app, nor taken
+from one place. It is published in several places run by different parties,
+and `@regby/sdk/broker-key` uses it only once enough of them agree:
+
+| source | kind | where the key is |
+| --- | --- | --- |
+| `regby@regby.org` | NIP-05 | `https://regby.org/.well-known/nostr.json?name=regby` |
+| `regby@nostr.box` | NIP-05 | `https://nostr.box/.well-known/nostr.json?name=regby` |
+| Alice for ReGBY, `npub1jttz…pvu3x` | profile | the one npub in the `about` of its newest kind 0, read from purplepag.es, relay.primal.net and relay.snort.social |
+
+`REGBY_BROKER_SOURCES` lists these; `REGBY_STAGING_BROKER_SOURCES` lists the
+staging broker's (`regby-staging@…` and its own profile). Any two that agree
+decide the key, so one compromised domain or profile can neither swap it nor,
+alone, block it.
+
+```ts
+import { lookupBrokerKey, resolveBrokerKey } from '@regby/sdk/broker-key';
+import { REGBY_BROKER_SOURCES } from '@regby/sdk/relays';
+
+// Settles at the first final verdict.
+const verdict = await resolveBrokerKey(REGBY_BROKER_SOURCES, { signal });
+
+// Or watch it: a store, as CodeSession is. useBrokerKey in @regby/react wraps it.
+const lookup = lookupBrokerKey(REGBY_BROKER_SOURCES);
+lookup.subscribe(() => render(lookup.getSnapshot()));
+```
+
+| verdict | meaning | what the app does |
+| --- | --- | --- |
+| `resolving` | sources still out could decide it | wait; offer nothing that needs the broker |
+| `resolved` | `pubkey` has the quorum and no source still out could give another key one | use `pubkey`; `by` names the sources that agreed |
+| `resolved`, `against` not empty | those sources named another key, outvoted | use `pubkey`, and warn: a source is stale or compromised |
+| `mismatch` | sources named different keys and no one key is final | block: never pick one |
+| `failed` | too few sources answered; with a quorum of 3 or more, a late source may still turn it `mismatch` | stop, and let the user retry |
+
+Rules the lookup keeps, and an app should too:
+
+- Ask once per session (a page load, an app start) and hold the key in memory
+  only. Never pin, cache or fall back to an earlier key: a cached key would
+  outlive the sources that named it.
+- Each source counts as failed past `timeoutMs` (8 s), whatever its `fetch`
+  or pool does with the signal. A profile's relays get half of it once
+  connected, and the lookup's own pool caps connecting below that, so one
+  relay that never finishes cannot hold back the others' answer.
+- A NIP-05 answer must be 64 lowercase hex, from the domain itself
+  (`redirect: 'error'`; React Native's `fetch` may follow redirects anyway).
+- A profile counts only through its newest kind 0, verified here, never an
+  older one, and only when its `about` names exactly one npub.
+
+| option | default | |
+| --- | --- | --- |
+| `quorum` | `2` | how many sources must name the same key; there must be at least this many sources |
+| `timeoutMs` | `8000` | one source's time limit |
+| `signal` | none | stop asking; `resolveBrokerKey` then rejects with `aborted` |
+| `fetch` | the platform's | for NIP-05 sources |
+| `pool` | a pool of its own per read | anything with nostr-tools' `querySync`, for profile sources; it keeps its own connect timeout |
+
+An app with its own sources lists them the same way:
+`{ kind: 'nip05', label, address }` or `{ kind: 'profile', label, npub, relays }`.
+Each must be run by a different party: two names on one domain are one web
+server, so `lookupBrokerKey` refuses them with a `TypeError`, as it does a
+shared label or a malformed source. `checkBrokerSources(sources, quorum)` runs
+the same check alone, for a build step.
+In tests, pass `fetch` and `pool` fakes, or skip the lookup and give the fake
+broker's key straight to the client.
 
 ## The client
 
@@ -250,7 +325,7 @@ Create one per signed-in identity and `close()` it on sign-out.
 | option | type | default | |
 | --- | --- | --- | --- |
 | `signer` | `RegbySigner` | required | see [Signers](#signers) |
-| `broker.pubkey` | `string` | required | the broker's key, as an npub or 64 lowercase hex; regby.org lists the public broker's |
+| `broker.pubkey` | `string` | required | the broker's key, as an npub or 64 lowercase hex; [`resolveBrokerKey`](#the-brokers-key) finds the public broker's |
 | `broker.clockSkewSeconds` | `number` | `30` | the broker's `REGBY_CLOCK_SKEW_SECONDS`; sets the countdown |
 | `broker.clientName` | `string` | `'regby-middleware'` | the broker's `client` tag, counted in every reply's size |
 | `relays` | `string[]` | required | URLs of the DM relays the broker reads, each taking the envelope in use; `REGBY_REFERENCE_RELAYS` is the reference set |
@@ -403,7 +478,7 @@ yourself:
 const signer = await nip07Signer();
 const regby = createRegbyClient({
   signer,
-  broker: { pubkey: BROKER_PUBKEY }, // the broker's npub, listed at regby.org
+  broker: { pubkey: BROKER_PUBKEY }, // from resolveBrokerKey, see The broker's key
   relays: REGBY_REFERENCE_RELAYS,
   clientName: 'my-app',
   envelope: signer.nip44 === null ? 'nip04' : 'nip17',

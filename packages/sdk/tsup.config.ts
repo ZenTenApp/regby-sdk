@@ -11,6 +11,7 @@ export default defineConfig({
     'signers/nip07': 'src/signers/nip07.ts',
     match: 'src/match/index.ts',
     relays: 'src/relays/index.ts',
+    'broker-key': 'src/broker-key/index.ts',
     testing: 'src/testing/index.ts',
   },
   format: ['esm'],

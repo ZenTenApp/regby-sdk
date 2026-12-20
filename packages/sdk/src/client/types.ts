@@ -10,7 +10,7 @@ import type { ChatMessage, RegbySigner } from '../types';
 export type Envelope = 'nip04' | 'nip17';
 
 export interface BrokerConfig {
-  /** The broker's key, as an npub or 64 lowercase hex. regby.org lists the public broker's. */
+  /** The broker's key, as an npub or 64 lowercase hex. `@regby/sdk/broker-key` finds the public broker's. */
   pubkey: string;
   /** The broker's `REGBY_CLOCK_SKEW_SECONDS`; decides the countdown. Default 30. */
   clockSkewSeconds?: number;
