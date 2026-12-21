@@ -21,6 +21,7 @@ const ENTRIES = {
   'sdk-match': 'packages/sdk/dist/match.js',
   'sdk-relays': 'packages/sdk/dist/relays.js',
   'sdk-broker-key': 'packages/sdk/dist/broker-key.js',
+  'sdk-guardian': 'packages/sdk/dist/guardian.js',
   'sdk-testing': 'packages/sdk/dist/testing.js',
   react: 'packages/react/dist/index.js',
 };

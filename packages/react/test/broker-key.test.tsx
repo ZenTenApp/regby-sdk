@@ -1,9 +1,10 @@
-import type { BrokerSource, FetchLike } from '@regby/sdk/broker-key';
+import type { BrokerKey, BrokerSource, FetchLike } from '@regby/sdk/broker-key';
+import type { IncidentReporter } from '@regby/sdk/guardian';
 import { cleanup, renderHook, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { useBrokerKey } from '../src/index';
+import { useBrokerKey, useBrokerKeyReports } from '../src/index';
 
 const A = 'aa'.repeat(32);
 const B = 'bb'.repeat(32);
@@ -100,5 +101,29 @@ describe('useBrokerKey', () => {
     const { unmount } = renderHook(() => useBrokerKey(SOURCES, { fetch }));
     unmount();
     expect(fetch.mock.calls.map(([, init]) => init.signal?.aborted)).toEqual([true, true]);
+  });
+});
+
+describe('useBrokerKeyReports', () => {
+  const FAILED: BrokerKey = { status: 'failed' };
+  const MISMATCH: BrokerKey = { status: 'mismatch', sources: ['regby@regby.org', 'regby@nostr.box'] };
+  interface Props {
+    reporter: IncidentReporter | null;
+    verdict: BrokerKey;
+  }
+
+  it('hands each verdict to the reporter, one reached before sign-in included', () => {
+    const report = vi.fn<IncidentReporter['report']>();
+    const reporter = { report };
+    const initialProps: Props = { reporter: null, verdict: FAILED };
+    const { rerender } = renderHook(({ reporter, verdict }: Props) => useBrokerKeyReports(reporter, verdict), { initialProps });
+    expect(report).not.toHaveBeenCalled();
+
+    rerender({ reporter, verdict: FAILED });
+    rerender({ reporter, verdict: FAILED });
+    expect(report.mock.calls).toEqual([[{ kind: 'broker-key', verdict: FAILED }]]);
+
+    rerender({ reporter, verdict: MISMATCH });
+    expect(report).toHaveBeenLastCalledWith({ kind: 'broker-key', verdict: MISMATCH });
   });
 });

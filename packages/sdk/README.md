@@ -244,7 +244,8 @@ if (message !== null) {
 | `@regby/sdk/signers/nip07` | `nip07Signer(window.nostr)` | re-verifies every signature the extension returns |
 | `@regby/sdk/match` | `createMatchStore` | remembers who redeemed which code |
 | `@regby/sdk/broker-key` | `resolveBrokerKey`, `lookupBrokerKey`, `checkBrokerSources` | the broker's key from its published sources, by quorum |
-| `@regby/sdk/relays` | `REGBY_REFERENCE_RELAYS`, `REGBY_BROKER_SOURCES`, `REGBY_STAGING_BROKER_SOURCES` | its own entry so relay hosts ship only in apps that import it |
+| `@regby/sdk/guardian` | `createGuardianReporter` | tells the broker's operator what went wrong; off unless the app creates one |
+| `@regby/sdk/relays` | `REGBY_REFERENCE_RELAYS`, `REGBY_BROKER_SOURCES`, `REGBY_GUARDIAN`, and the staging broker's `REGBY_STAGING_…` | its own entry so relay hosts ship only in apps that import it |
 | `@regby/sdk/testing` | `createMemoryNetwork`, `createFakeBroker` | the whole exchange in memory, for app tests |
 
 ## The broker's key
@@ -335,6 +336,7 @@ Create one per signed-in identity and `close()` it on sign-out.
 | `pool` | `RegbyPool` | a pool of its own | the app's nostr-tools `SimplePool`, to share sockets; the client then never closes it |
 | `contentPolicy` | `ContentPolicy` | none | `{ check(text) }`, throw to refuse; runs before a request and after a redeem |
 | `matches` | `MatchStore` | none | remembers who redeemed which code, so follow-ups can be recognised |
+| `reporter` | `IncidentReporter` | none | told of every call ReGBY failed and every warning about a code; see [Reports to Guardian](#reports-to-guardian) |
 | `maxEventBytes` | `number` | `4096` | the relays' cap on an event's JSON |
 | `eventExpirySeconds` | `number` | 72 h less a minute | the NIP-40 `expiration` on each request |
 | `strictCodeTag` | `boolean` | `true` | refuse broker answers that do not name the code in `regby_code`, as the spec requires |
@@ -490,6 +492,57 @@ Each side picks its own: the broker answers in the envelope it was asked in,
 so a NIP-04 customer and a NIP-17 merchant still meet. Follow-ups (event 6)
 are NIP-17 either way, so sending or reading one needs NIP-44.
 
+## Reports to Guardian
+
+An app can tell the broker's operator what went wrong in front of a user. Each
+report is a NIP-17 message from the user's own key to the operator's
+"Guardian" profile, so Guardian knows whose it is and no relay can read it.
+Nothing is sent unless the app creates a reporter. An app that does should
+tell its users: a report ties their npub to an error.
+
+```ts
+import { createGuardianReporter } from '@regby/sdk/guardian';
+import { REGBY_GUARDIAN, REGBY_REFERENCE_RELAYS } from '@regby/sdk/relays';
+
+const reporter = createGuardianReporter({
+  signer,
+  guardian: REGBY_GUARDIAN,
+  relays: REGBY_REFERENCE_RELAYS, // must take gift wraps
+  clientName: 'my-app',
+  appVersion: '1.4.0',
+});
+
+// The client reports its own errors, conflicts and text mismatches.
+const regby = createRegbyClient({ signer, reporter, ...rest });
+
+// The broker's key is looked up before there is a client, so report it by
+// hand. useBrokerKeyReports in @regby/react does this.
+lookup.subscribe(() => reporter.report({ kind: 'broker-key', verdict: lookup.getSnapshot() }));
+
+// On sign-out.
+reporter.close();
+```
+
+| | |
+| --- | --- |
+| reported | `regby_code_busy`, `no-relay`, `not-published`, `timeout`, `malformed`, `signer`; a conflict; a delivered text that differs or does not decrypt; a broker key that is unverified, or has a source that is outvoted or silent |
+| not reported | the user's own input or choice (`invalid-code`, `too-long`, `binary`, `content-policy`, `aborted`, `closed`), and refused codes, which the broker records itself; a call cut off by `close()`; an error of the app's own, such as a listener that throws; `environment`, since such a runtime cannot seal a report |
+| in a report | what failed, during which call, each relay's failure in its own words, shortened and with keys and codes removed, the app and SDK versions, the time, and for a warning about a code its request's id |
+| never in one | the shared text, the code, any secret key, the other person's pubkey |
+
+- `report()` returns at once and never throws, so a report cannot delay or
+  change what the user sees.
+- The reporter has its own sockets and outlives the client: closing the
+  client does not lose a report on its way.
+- It logs in to the relays under a throwaway key. The user's signer only
+  seals the report: up to two prompts with an extension. Once refused, the
+  reporter asks no more. A signer without NIP-44 sends none.
+- The same report goes out once, and at most 20 per reporter. When no relay
+  takes one it is tried once more after `retryMs` (60 s), then dropped.
+- Relays are asked to keep a report for 10 days, less a minute for clock
+  skew (`expirySeconds`). A relay that caps `expiration` lower refuses it: the
+  reference relays cap at 72 hours until they make an exception for Guardian.
+
 ## Testing your app
 
 ```ts
@@ -510,9 +563,9 @@ const regby = createRegbyClient({
 ```
 
 The memory relays behave like the reference DM relays where it matters (AUTH
-before reads, DMs only to their parties, size cap, `client` tag, one relay
-refusing gift wraps), and the fake broker follows the spec's state machine:
-retries, conflicts and their notices, expired, locked, busy. Use
+before reads, DMs only to their parties, size and `expiration` caps, `client`
+tag, one relay refusing gift wraps), and the fake broker follows the spec's
+state machine: retries, conflicts and their notices, expired, locked, busy. Use
 `broker.setBusy(true)`, `network.relay(url).setDown(true)` and
 `wedgeAuthFor(pubkey)` to test failure paths.
 

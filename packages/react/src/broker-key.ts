@@ -1,4 +1,5 @@
 import { lookupBrokerKey, type BrokerKey, type BrokerKeyLookup, type BrokerKeyOptions, type BrokerSource } from '@regby/sdk/broker-key';
+import type { IncidentReporter } from '@regby/sdk/guardian';
 import { useEffect, useState } from 'react';
 
 import { useStoreSnapshot } from './store';
@@ -36,4 +37,15 @@ export function useBrokerKey(sources: readonly BrokerSource[], options: UseBroke
   // Until the effect swaps in a lookup for new sources, the old verdict is not theirs.
   const current = running !== null && running.sources === sources && running.quorum === quorum ? running.lookup : null;
   return useStoreSnapshot(current, RESOLVING);
+}
+
+/**
+ * Tells `reporter` when the broker's key could not be verified, or a source
+ * is wrong or silent. The client cannot: there is none until the key is known.
+ * A null `reporter`, while signed out, hears of the verdict once there is one.
+ */
+export function useBrokerKeyReports(reporter: IncidentReporter | null, verdict: BrokerKey): void {
+  useEffect(() => {
+    reporter?.report({ kind: 'broker-key', verdict });
+  }, [reporter, verdict]);
 }

@@ -16,4 +16,4 @@ export {
   type UseSendFollowUpResult,
 } from './hooks';
 export type { RequestState, RequestStatus } from './request';
-export { useBrokerKey, type UseBrokerKeyOptions } from './broker-key';
+export { useBrokerKey, useBrokerKeyReports, type UseBrokerKeyOptions } from './broker-key';

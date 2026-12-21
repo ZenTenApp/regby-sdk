@@ -12,6 +12,7 @@ export default defineConfig({
     match: 'src/match/index.ts',
     relays: 'src/relays/index.ts',
     'broker-key': 'src/broker-key/index.ts',
+    guardian: 'src/guardian/index.ts',
     testing: 'src/testing/index.ts',
   },
   format: ['esm'],

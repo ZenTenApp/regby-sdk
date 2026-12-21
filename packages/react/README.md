@@ -50,6 +50,16 @@ function Regby({ signer, children }: { signer: RegbySigner | null; children: Rea
 of the app. Mount it where it lives as long as the session (the app root), and
 pass `sources` as a module constant.
 
+To tell the broker's operator what goes wrong, create a reporter for the
+signer ([Reports to Guardian](../sdk#reports-to-guardian)), give it to
+`createRegbyClient`, and pass the verdict on, since it comes before there is
+a client:
+
+```tsx
+const reporter = useMemo(() => (signer === null ? null : createGuardianReporter({ signer, ...options })), [signer]);
+useBrokerKeyReports(reporter, broker);
+```
+
 ## Merchant
 
 ```tsx
@@ -129,6 +139,7 @@ export function Pair() {
 | `useSendFollowUp()` | `{ send, status, error, reset }` | customer: `send(redeemed, text)` resolves true once a relay took it |
 | `useFollowUps(listener, { since, onError })` | `void` | merchant: calls `listener` with each [`FollowUp`](../sdk#followup) while mounted |
 | `useBrokerKey(sources, { quorum, timeoutMs, fetch, pool })` | `BrokerKey` | the broker's key by quorum: `resolving`, then `resolved` (`pubkey`, `by`, `against`, `unanswered`), `mismatch` or `failed` |
+| `useBrokerKeyReports(reporter, verdict)` | `void` | tells `reporter` when the verdict blocks or warns; `reporter` may be null while signed out |
 | `useRegbyClient()` | `RegbyClient \| null` | the provider's client, null while signed out; throws outside a `RegbyProvider` |
 
 The action hooks share these fields:

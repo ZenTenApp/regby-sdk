@@ -58,6 +58,10 @@
       "types": "./dist/broker-key.d.ts",
       "default": "./dist/broker-key.js"
     },
+    "./guardian": {
+      "types": "./dist/guardian.d.ts",
+      "default": "./dist/guardian.js"
+    },
     "./testing": {
       "types": "./dist/testing.d.ts",
       "default": "./dist/testing.js"
@@ -83,6 +87,9 @@
       ],
       "broker-key": [
         "./dist/broker-key.d.ts"
+      ],
+      "guardian": [
+        "./dist/guardian.d.ts"
       ],
       "testing": [
         "./dist/testing.d.ts"

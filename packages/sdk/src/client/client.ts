@@ -14,6 +14,7 @@ import { verifyEvent, type Event as NostrEvent, type VerifiedEvent } from 'nostr
 
 import { decryptKind4Content, encryptKind4Content, kind4Template } from '../envelope/nip04';
 import { openWrap, wrapMessage } from '../envelope/nip17';
+import type { IncidentReporter, ReportedAction } from '../guardian/types';
 import type { MatchStore } from '../match/store';
 import { isCode, normalizeCode } from '../protocol/code';
 import {
@@ -26,11 +27,10 @@ import {
   MAX_EXPIRY_SECONDS,
   NIP04_KIND,
 } from '../protocol/constants';
-import { RegbyError, toRegbyError, type RelayFailure } from '../protocol/errors';
+import { RegbyError, isRegbyError, toRegbyError, type RelayFailure } from '../protocol/errors';
 import { codeExpiresAt } from '../protocol/expiry';
 import { CODE_TAG, FROM_TAG, INTENT_TAG, REPLY_INTENT, isFailureFor, type FailureIntent, type RequestIntent } from '../protocol/intents';
 import { assertRequestable, type RelayLimits } from '../protocol/limits';
-import { npubToHex } from '../protocol/npub';
 import { codeTagMismatch, hasTag, nonceTag, readCodeTag, readIntent, readPubkeyTag, relayTags } from '../protocol/tags';
 import { utf8Length } from '../protocol/text';
 import { systemClock, unixSeconds } from '../protocol/time';
@@ -56,6 +56,7 @@ import type {
   RegbyTimeouts,
   RequestOptions,
 } from './types';
+import { assertClientName, assertRelayUrls, hexPubkey } from './validate';
 
 /**
  * How far before a NIP-17 request's stamp to read wraps from. A wrap shows
@@ -119,25 +120,14 @@ function assertEnvironment(): void {
 
 const ENVELOPES: readonly string[] = ['nip04', 'nip17'] satisfies Envelope[];
 
-/** The broker's key as the wire wants it, hex. Operators publish it as an npub. */
-function brokerHex(key: string): string {
-  if (HEX_PUBKEY_RE.test(key)) return key;
-  const hex = npubToHex(key);
-  if (hex !== null) return hex;
-  throw new TypeError('broker.pubkey must be an npub or 64 lowercase hex characters');
-}
-
 function validateOptions(options: RegbyClientOptions): void {
   if (!HEX_PUBKEY_RE.test(options.signer.pubkey)) throw new TypeError('signer.pubkey must be 64 lowercase hex characters');
-  if (options.relays.length === 0) throw new TypeError('relays must name at least one relay');
-  if (!options.relays.every((url) => typeof url === 'string' && /^wss?:\/\//.test(url))) {
-    throw new TypeError('relays must be ws:// or wss:// URLs');
-  }
+  assertRelayUrls(options.relays);
   // Plain JS callers can still pass the retired 'auto'.
   if (options.envelope !== undefined && !ENVELOPES.includes(options.envelope)) {
     throw new TypeError("envelope must be 'nip04' or 'nip17'");
   }
-  if (options.clientName.trim() === '') throw new TypeError('clientName must not be empty');
+  assertClientName(options.clientName);
   const expiry = options.eventExpirySeconds;
   if (expiry !== undefined && (expiry <= 0 || expiry > MAX_EXPIRY_SECONDS)) {
     throw new TypeError(`eventExpirySeconds must be within 1..${MAX_EXPIRY_SECONDS}`);
@@ -157,6 +147,7 @@ class Client implements RegbyClient {
   private readonly gate: RelayGate;
   private readonly contentPolicy: ContentPolicy | null;
   private readonly matches: MatchStore | null;
+  private readonly reporter: IncidentReporter | null;
   private readonly limits: RelayLimits;
   private readonly eventExpirySeconds: number;
   private readonly strictCodeTag: boolean;
@@ -177,7 +168,7 @@ class Client implements RegbyClient {
     validateOptions(options);
     this.signer = options.signer;
     this.pubkey = options.signer.pubkey;
-    this.brokerPubkey = brokerHex(options.broker.pubkey);
+    this.brokerPubkey = hexPubkey(options.broker.pubkey, 'broker.pubkey');
     this.clockSkewSeconds = options.broker.clockSkewSeconds ?? DEFAULT_CLOCK_SKEW_SECONDS;
     this.relays = options.relays;
     this.clientName = options.clientName;
@@ -192,6 +183,7 @@ class Client implements RegbyClient {
     }
     this.contentPolicy = options.contentPolicy ?? null;
     this.matches = options.matches ?? null;
+    this.reporter = options.reporter ?? null;
     this.limits = {
       maxEventBytes: options.maxEventBytes ?? DEFAULT_MAX_EVENT_BYTES,
       brokerClientName: options.broker.clientName ?? DEFAULT_BROKER_CLIENT_NAME,
@@ -206,7 +198,19 @@ class Client implements RegbyClient {
     this.gate = new RelayGate(this.pool, this.onauth, this.timeouts, this.logger);
   }
 
-  async request(text = '', options: RequestOptions = {}): Promise<CodeSession> {
+  request(text = '', options: RequestOptions = {}): Promise<CodeSession> {
+    return this.reporting('request', () => this.requestCode(text, options));
+  }
+
+  redeem(input: string | number, options: RequestOptions = {}): Promise<Redeemed> {
+    return this.reporting('redeem', () => this.redeemCode(input, options));
+  }
+
+  sendFollowUp(redeemed: Redeemed, content: string, options: RequestOptions = {}): Promise<void> {
+    return this.reporting('send-follow-up', () => this.publishFollowUp(redeemed, content, options));
+  }
+
+  private async requestCode(text: string, options: RequestOptions): Promise<CodeSession> {
     assertRequestable(text, this.limits);
     this.applyPolicy(text);
     // Notices can reach a relay before the reply: hold them until the session exists.
@@ -233,6 +237,7 @@ class Client implements RegbyClient {
         clock: this.clock,
         logger: this.logger,
         matches: this.matches,
+        reporter: this.reporter,
         // Its last timer, or stop(): the session is done with the client then.
         closeSubscription: () => {
           request.close();
@@ -249,7 +254,7 @@ class Client implements RegbyClient {
     }
   }
 
-  async redeem(input: string | number, options: RequestOptions = {}): Promise<Redeemed> {
+  private async redeemCode(input: string | number, options: RequestOptions): Promise<Redeemed> {
     const code = normalizeCode(input);
     if (code === null) throw new RegbyError('invalid-code');
     // The broker reads the code from the tag alone; the content stays empty.
@@ -270,7 +275,7 @@ class Client implements RegbyClient {
     }
   }
 
-  async sendFollowUp(redeemed: Redeemed, content: string, options: RequestOptions = {}): Promise<void> {
+  private async publishFollowUp(redeemed: Redeemed, content: string, options: RequestOptions): Promise<void> {
     const tags = followUpTags(redeemed);
     this.assertOpen();
     const nip44 = this.signer.nip44;
@@ -294,7 +299,9 @@ class Client implements RegbyClient {
     let cancelled = false;
     let closeSub: (() => void) | null = null;
     const fail = (err: unknown): void => {
-      if (!cancelled) options.onError?.(toRegbyError(err));
+      if (cancelled) return;
+      this.reportFailure('listen-follow-ups', err);
+      options.onError?.(toRegbyError(err));
     };
     if (nip44 === null) {
       fail(new RegbyError('signer', { message: 'Follow-ups are NIP-17 and need a NIP-44 signer' }));
@@ -330,6 +337,25 @@ class Client implements RegbyClient {
     this.subscriptions.clear();
     this.ownPool?.destroy();
     this.release();
+  }
+
+  /** Run a public call, telling the reporter what stopped it. The caller gets the failure untouched. */
+  private async reporting<T>(action: ReportedAction, call: () => Promise<T>): Promise<T> {
+    try {
+      return await call();
+    } catch (err) {
+      this.reportFailure(action, err);
+      throw err;
+    }
+  }
+
+  /**
+   * Only ReGBY's own failures are for the operator. After `close()` a call
+   * fails because its sockets were cut, and an error that is no `RegbyError`
+   * is the app's: a bad argument, or a listener or store that threw.
+   */
+  private reportFailure(action: ReportedAction, error: unknown): void {
+    if (!this.closed && isRegbyError(error)) this.reporter?.report({ kind: 'error', action, error });
   }
 
   /**

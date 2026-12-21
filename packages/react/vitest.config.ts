@@ -10,7 +10,7 @@ export default defineProject({
     alias: [
       { find: /^@regby\/sdk$/, replacement: sdk('index.ts') },
       { find: /^@regby\/sdk\/signers\/nip07$/, replacement: sdk('signers/nip07.ts') },
-      { find: /^@regby\/sdk\/(client|signers|match|relays|broker-key|testing)$/, replacement: sdk('$1/index.ts') },
+      { find: /^@regby\/sdk\/(client|signers|match|relays|broker-key|guardian|testing)$/, replacement: sdk('$1/index.ts') },
     ],
   },
   test: {

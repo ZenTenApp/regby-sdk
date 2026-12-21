@@ -28,6 +28,8 @@ export interface MemoryRelayOptions {
   challengeDelayMs?: number;
   /** Default 4096. */
   maxEventBytes?: number;
+  /** The furthest `expiration` it takes, in seconds. Default 72 h; reports to Guardian need 10 days. */
+  maxExpirySeconds?: number;
 }
 
 export interface MemoryPool extends RegbyPool {
@@ -162,7 +164,7 @@ class MemoryRelay implements MemoryRelayControl {
     if (event.kind === GIFT_WRAP_KIND && !this.options.acceptsGiftWraps) return 'blocked: gift wraps are not accepted';
     if (tagValue(event.tags, 'client') === undefined) return 'invalid: missing required tag: client';
     const expiration = tagValue(event.tags, 'expiration');
-    if (expiration !== undefined && Number(expiration) > this.nowSeconds() + MAX_EXPIRY_SECONDS) {
+    if (expiration !== undefined && Number(expiration) > this.nowSeconds() + this.options.maxExpirySeconds) {
       return 'invalid: expiration too far in the future';
     }
     if (utf8Length(JSON.stringify(event)) > this.options.maxEventBytes) return 'blocked: event exceeds size limit';
@@ -216,6 +218,7 @@ export function createMemoryNetwork(options: MemoryNetworkOptions = {}): MemoryN
           requireAuth: relay.requireAuth ?? true,
           challengeDelayMs: relay.challengeDelayMs ?? 0,
           maxEventBytes: relay.maxEventBytes ?? DEFAULT_MAX_EVENT_BYTES,
+          maxExpirySeconds: relay.maxExpirySeconds ?? MAX_EXPIRY_SECONDS,
         },
         clock,
       ),

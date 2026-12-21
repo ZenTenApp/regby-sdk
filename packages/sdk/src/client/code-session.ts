@@ -5,6 +5,7 @@
  * either customer may be the one at the counter, and expiry is on the broker
  * clock, mapped to this device.
  */
+import type { CodeWarning, IncidentReporter } from '../guardian/types';
 import type { MatchStore } from '../match/store';
 import { CONFLICT_INTENT, DELIVERED_INTENT, TO_TAG } from '../protocol/intents';
 import { codeTagMismatch, readIntent, readPubkeyTag } from '../protocol/tags';
@@ -22,6 +23,7 @@ export interface CodeSessionParams {
   clock: () => number;
   logger: RegbyLogger;
   matches: MatchStore | null;
+  reporter: IncidentReporter | null;
   /** Stop the relay subscription the notices arrive on. */
   closeSubscription: () => void;
 }
@@ -79,6 +81,7 @@ export class CodeSessionImpl implements CodeSession {
     if (intent === CONFLICT_INTENT) {
       this.conflicts += 1;
       this.forgetMatch();
+      this.warn('conflict');
       this.emit();
       return;
     }
@@ -101,7 +104,12 @@ export class CodeSessionImpl implements CodeSession {
     if (this.stopped) return;
     this.delivered = { customer, textCheck };
     this.recordMatch(customer, message.createdAt);
+    if (textCheck !== 'same') this.warn(textCheck);
     this.emit();
+  }
+
+  private warn(warning: CodeWarning): void {
+    this.params.reporter?.report({ kind: 'code', warning, requestId: this.requestId });
   }
 
   private expire(): void {

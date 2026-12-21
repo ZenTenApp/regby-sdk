@@ -18,6 +18,15 @@ export const REGBY_REFERENCE_RELAYS: readonly string[] = ['wss://dm1.zentext.me'
 const GUARDIAN_RELAYS: readonly string[] = ['wss://purplepag.es', 'wss://relay.primal.net', 'wss://relay.snort.social'];
 
 /**
+ * The "regby Guardian" profile: it names the public broker's key, and takes
+ * the reports apps send through `@regby/sdk/guardian`.
+ */
+export const REGBY_GUARDIAN = 'npub1jttzggaszvtnky6mdkh89934ss9230xkddrzzkz0tw8yd5ksuryq2pvu3x';
+
+/** The same for the staging broker. */
+export const REGBY_STAGING_GUARDIAN = 'npub12qu4lrvzgahv5lmsn8pdx20fysz206fh2ga2fmd75kxehrhlluyqvq43tu';
+
+/**
  * Where the public broker's key is published, for `@regby/sdk/broker-key`:
  * a NIP-05 name on two domains, and a profile whose `about` names the key.
  * Any two that agree decide it, so one compromised domain or profile can
@@ -29,7 +38,7 @@ export const REGBY_BROKER_SOURCES: readonly BrokerSource[] = [
   {
     kind: 'profile',
     label: 'regby Guardian',
-    npub: 'npub1jttzggaszvtnky6mdkh89934ss9230xkddrzzkz0tw8yd5ksuryq2pvu3x',
+    npub: REGBY_GUARDIAN,
     relays: GUARDIAN_RELAYS,
   },
 ];
@@ -41,7 +50,7 @@ export const REGBY_STAGING_BROKER_SOURCES: readonly BrokerSource[] = [
   {
     kind: 'profile',
     label: 'regby-staging Guardian',
-    npub: 'npub12qu4lrvzgahv5lmsn8pdx20fysz206fh2ga2fmd75kxehrhlluyqvq43tu',
+    npub: REGBY_STAGING_GUARDIAN,
     relays: GUARDIAN_RELAYS,
   },
 ];

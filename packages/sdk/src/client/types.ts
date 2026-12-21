@@ -2,6 +2,7 @@
 import type { Filter } from 'nostr-tools/filter';
 import type { Event as NostrEvent, EventTemplate, VerifiedEvent } from 'nostr-tools/pure';
 
+import type { IncidentReporter } from '../guardian/types';
 import type { MatchRecord, MatchStore } from '../match/store';
 import type { RegbyError } from '../protocol/errors';
 import type { ChatMessage, RegbySigner } from '../types';
@@ -97,6 +98,8 @@ export interface RegbyClientOptions {
   contentPolicy?: ContentPolicy;
   /** Records each match (event 5) and drops it on a conflict. */
   matches?: MatchStore;
+  /** Told of every call ReGBY failed and every warning about a code. `@regby/sdk/guardian` has one that tells the broker's operator. */
+  reporter?: IncidentReporter;
   /** The relays' cap on an event's JSON, in bytes. Default 4096. */
   maxEventBytes?: number;
   /** Request `expiration`, seconds after `created_at`. Default 72 h less a minute. */

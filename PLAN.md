@@ -43,6 +43,7 @@ public static class fields, so the Safari floor is 14.1, not 14.
 | pitch | docs lead with pairing (a code, then each side knows the other's key); the short text comes second, as an option. `request()` needs no text. |
 | broker key | `broker.pubkey` takes an npub or hex. `@regby/sdk/broker-key` finds it at runtime from several sources run by different parties (NIP-05 names on regby.org and nostr.box, a guardian profile's `about`) and gives a key only once 2 agree and no other key could still reach 2. One source alone never decides it: a single NIP-05 would let whoever runs that web server choose the broker every client trusts. Nothing is pinned, cached or fallen back on; disagreeing sources block. |
 | relay failures | `no-relay` and `not-published` carry `relayFailures`, one `{ relay, stage, message }` per relay, so an app sees why without a logger. |
+| reports to Guardian | opt in: `@regby/sdk/guardian` sends errors and warnings as NIP-17 messages from the user's key to the operator's Guardian profile, kept 10 days. Its own sockets and lifetime, since the broker key is judged before a client exists and an app may close its client mid-report. Relay login is a throwaway key, so an extension is prompted only for the seal. Fixed phrases plus the relays' own words, cut short and with keys and codes removed: never the text, the code or another pubkey. The reference relays cap `expiration` at 72 h and must make an exception for Guardian. |
 | envelope | one per client: `envelope: 'nip04'` by default, since almost every signer has NIP-04; `'nip17'` when the app sets it, to hide from relays who talks to the broker. No silent fallback either way, and every README example sets `envelope` so the choice is visible. `relays` are plain URLs; the reference set is dm1 and dm2, since dm3 refuses gift wraps from one-time keys (follow-ups and NIP-17 requests). |
 
 ## Why
@@ -71,6 +72,7 @@ regby-sdk/
         client/             RegbyClient, CodeSession, redeem, follow-ups, relay readiness
         signers/            local.ts, nip07.ts
         match/              match records, event 6 tag and recognition, storage interface
+        guardian/           reports to the broker's operator
         relays/             reference relay list (own entry, see bundle-host rule)
         testing/            mock relay, fake broker, fixtures
     react/                  @regby/react
@@ -94,7 +96,8 @@ regby-sdk/
 | `@regby/sdk/signers/nip07` | `nip07Signer` | a NIP-07 object, read from `globalThis.nostr` only when called |
 | `@regby/sdk/match` | `createMatchStore`, `recognize` | a storage adapter |
 | `@regby/sdk/broker-key` | `resolveBrokerKey`, `lookupBrokerKey`, `checkBrokerSources` | `fetch` and `WebSocket` (global or injected) |
-| `@regby/sdk/relays` | `REGBY_REFERENCE_RELAYS`, `REGBY_BROKER_SOURCES`, `REGBY_STAGING_BROKER_SOURCES` | none |
+| `@regby/sdk/guardian` | `createGuardianReporter` | plus `WebSocket` (global or injected) |
+| `@regby/sdk/relays` | `REGBY_REFERENCE_RELAYS`, `REGBY_BROKER_SOURCES`, `REGBY_GUARDIAN`, and the staging broker's | none |
 | `@regby/sdk/testing` | `createMockRelay`, `createFakeBroker`, fixtures | Node or browser |
 
 The reference relay URLs get their own entry because zentenpay's CI scans the
