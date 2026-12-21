@@ -1,7 +1,7 @@
 /**
- * A profile used as a signpost: the one npub its kind 0 `about` names. Only
- * the newest kind 0 counts, checked here rather than trusted from the relays,
- * since an older one may name a retired key.
+ * A guardian profile: the one npub its kind 0 `about` names. Only the newest
+ * kind 0 counts, checked here rather than trusted from the relays, since an
+ * older one may name a retired key.
  */
 import { SimplePool } from 'nostr-tools/pool';
 import { verifyEvent, type Event as NostrEvent } from 'nostr-tools/pure';

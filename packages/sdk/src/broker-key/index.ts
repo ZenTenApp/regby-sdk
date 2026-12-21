@@ -1,6 +1,6 @@
 /**
  * `@regby/sdk/broker-key`: find the broker's key from the places that publish
- * it, NIP-05 names and a signpost profile, and use it only once enough of
+ * it, NIP-05 names and a guardian profile, and use it only once enough of
  * them agree. `@regby/sdk/relays` has the public broker's sources.
  *
  *     const verdict = await resolveBrokerKey(REGBY_BROKER_SOURCES);

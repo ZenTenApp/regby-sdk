@@ -258,7 +258,7 @@ and `@regby/sdk/broker-key` uses it only once enough of them agree:
 | --- | --- | --- |
 | `regby@regby.org` | NIP-05 | `https://regby.org/.well-known/nostr.json?name=regby` |
 | `regby@nostr.box` | NIP-05 | `https://nostr.box/.well-known/nostr.json?name=regby` |
-| Alice for ReGBY, `npub1jttz…pvu3x` | profile | the one npub in the `about` of its newest kind 0, read from purplepag.es, relay.primal.net and relay.snort.social |
+| regby Guardian, `npub1jttz…pvu3x` | profile | the one npub in the `about` of its newest kind 0, read from purplepag.es, relay.primal.net and relay.snort.social |
 
 `REGBY_BROKER_SOURCES` lists these; `REGBY_STAGING_BROKER_SOURCES` lists the
 staging broker's (`regby-staging@…` and its own profile). Any two that agree
@@ -282,6 +282,7 @@ lookup.subscribe(() => render(lookup.getSnapshot()));
 | `resolving` | sources still out could decide it | wait; offer nothing that needs the broker |
 | `resolved` | `pubkey` has the quorum and no source still out could give another key one | use `pubkey`; `by` names the sources that agreed |
 | `resolved`, `against` not empty | those sources named another key, outvoted | use `pubkey`, and warn: a source is stale or compromised |
+| `resolved`, `unanswered` not empty | those sources failed: down, past their deadline, or unreadable | use `pubkey`, and warn: one more failure could stop the app |
 | `mismatch` | sources named different keys and no one key is final | block: never pick one |
 | `failed` | too few sources answered; with a quorum of 3 or more, a late source may still turn it `mismatch` | stop, and let the user retry |
 

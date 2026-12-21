@@ -106,7 +106,7 @@ describe('npubInAbout', () => {
   const npubA = npubEncode(A);
 
   it('reads the one npub the about names', () => {
-    expect(npubInAbout(JSON.stringify({ name: 'Alice', about: `ReGBY broker: ${npubA}` }))).toBe(A);
+    expect(npubInAbout(JSON.stringify({ name: 'regby Guardian', about: `ReGBY broker: ${npubA}` }))).toBe(A);
   });
 
   it('counts the same npub written twice once', () => {
@@ -117,7 +117,7 @@ describe('npubInAbout', () => {
     ['two npubs', JSON.stringify({ about: `${npubA} ${npubEncode(B)}` })],
     ['none', JSON.stringify({ about: 'no key here' })],
     ['a bad checksum', JSON.stringify({ about: npubA.slice(0, -1) + (npubA.endsWith('q') ? 'p' : 'q') })],
-    ['no about', JSON.stringify({ name: 'Alice' })],
+    ['no about', JSON.stringify({ name: 'regby Guardian' })],
     ['an about that is not text', JSON.stringify({ about: [npubA] })],
     ['content that is not JSON', npubA],
   ])('gives nothing for %s', (_case, content) => {
@@ -136,12 +136,12 @@ describe('newestEvent', () => {
 });
 
 describe('readProfileAbout', () => {
-  const alice = generateSecretKey();
-  const aliceHex = getPublicKey(alice);
-  const aliceNpub = npubEncode(aliceHex);
+  const guardian = generateSecretKey();
+  const guardianHex = getPublicKey(guardian);
+  const guardianNpub = npubEncode(guardianHex);
   const RELAYS = ['wss://profiles.regby.test'];
 
-  const profile = (about: string, created_at: number, key: Uint8Array = alice): NostrEvent =>
+  const profile = (about: string, created_at: number, key: Uint8Array = guardian): NostrEvent =>
     finalizeEvent({ kind: 0, created_at, tags: [], content: JSON.stringify({ about }) }, key);
 
   /** A pool that serves `events` as the relays would, whatever the filter. */
@@ -151,13 +151,13 @@ describe('readProfileAbout', () => {
 
   it("reads the newest profile's npub from the relays, within maxWait", async () => {
     const pool = servedPool([profile(npubEncode(B), 100), profile(npubEncode(A), 200)]);
-    expect(await readProfileAbout(aliceNpub, RELAYS, { maxWait: 500, pool })).toBe(A);
-    expect(pool.querySync).toHaveBeenCalledWith(RELAYS, { kinds: [0], authors: [aliceHex] }, { maxWait: 500 });
+    expect(await readProfileAbout(guardianNpub, RELAYS, { maxWait: 500, pool })).toBe(A);
+    expect(pool.querySync).toHaveBeenCalledWith(RELAYS, { kinds: [0], authors: [guardianHex] }, { maxWait: 500 });
   });
 
   it('never falls back to an older profile when the newest names no key', async () => {
     const pool = servedPool([profile(npubEncode(A), 100), profile('retired', 200)]);
-    expect(await readProfileAbout(aliceNpub, RELAYS, { maxWait: 500, pool })).toBeNull();
+    expect(await readProfileAbout(guardianNpub, RELAYS, { maxWait: 500, pool })).toBeNull();
   });
 
   it("ignores a forged profile and another author's", async () => {
@@ -166,14 +166,14 @@ describe('readProfileAbout', () => {
     const forged = JSON.parse(JSON.stringify({ ...real, created_at: 300, content: JSON.stringify({ about: npubEncode(B) }) })) as NostrEvent;
     const stranger = profile(npubEncode(C), 400, generateSecretKey());
     const pool = servedPool([real, forged, stranger]);
-    expect(await readProfileAbout(aliceNpub, RELAYS, { maxWait: 500, pool })).toBe(A);
+    expect(await readProfileAbout(guardianNpub, RELAYS, { maxWait: 500, pool })).toBe(A);
   });
 
   it('fails for a key that is not an npub, or relays that fail', async () => {
     const pool = servedPool([profile(npubEncode(A), 100)]);
-    expect(await readProfileAbout(aliceHex, RELAYS, { maxWait: 500, pool })).toBeNull();
+    expect(await readProfileAbout(guardianHex, RELAYS, { maxWait: 500, pool })).toBeNull();
     const failing = { querySync: () => Promise.reject(new Error('relays down')) };
-    expect(await readProfileAbout(aliceNpub, RELAYS, { maxWait: 500, pool: failing })).toBeNull();
+    expect(await readProfileAbout(guardianNpub, RELAYS, { maxWait: 500, pool: failing })).toBeNull();
   });
 
   it('drops an answer that arrives after the caller left', async () => {
@@ -184,7 +184,7 @@ describe('readProfileAbout', () => {
         return Promise.resolve([profile(npubEncode(A), 100)]);
       },
     };
-    expect(await readProfileAbout(aliceNpub, RELAYS, { maxWait: 500, pool, signal: controller.signal })).toBeNull();
+    expect(await readProfileAbout(guardianNpub, RELAYS, { maxWait: 500, pool, signal: controller.signal })).toBeNull();
   });
 });
 
@@ -200,19 +200,19 @@ describe('tallyBrokerKey', () => {
 
   describe('2 of 3', () => {
     it('resolves on all three agreeing', () => {
-      expect(tally(named(A), named(A), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'two', 'three'], against: [] });
+      expect(tally(named(A), named(A), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'two', 'three'], against: [], unanswered: [] });
     });
 
     it('resolves as soon as two agree, the third still out', () => {
-      expect(tally(named(A), pending, named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'three'], against: [] });
+      expect(tally(named(A), pending, named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'three'], against: [], unanswered: [] });
     });
 
     it('resolves over one source naming another key, and names it', () => {
-      expect(tally(named(A), named(B), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'three'], against: ['two'] });
+      expect(tally(named(A), named(B), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'three'], against: ['two'], unanswered: [] });
     });
 
-    it('resolves over one source that failed', () => {
-      expect(tally(failed, named(A), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['two', 'three'], against: [] });
+    it('resolves over one source that failed, and names it', () => {
+      expect(tally(failed, named(A), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['two', 'three'], against: [], unanswered: ['one'] });
     });
 
     it.each([
@@ -242,7 +242,7 @@ describe('tallyBrokerKey', () => {
 
   describe('2 of 2', () => {
     it('resolves only when both agree', () => {
-      expect(tally(named(A), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'two'], against: [] });
+      expect(tally(named(A), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'two'], against: [], unanswered: [] });
       expect(tally(named(A), named(B))).toEqual({ status: 'mismatch', sources: ['one', 'two'] });
       expect(tally(named(A), failed)).toEqual({ status: 'failed' });
     });
@@ -305,10 +305,10 @@ describe('resolveBrokerSource', () => {
 
   it('gives the relays of a profile source half its time limit, so one slow relay cannot sink the rest', async () => {
     const pool = { querySync: vi.fn<ProfilePool['querySync']>(() => Promise.resolve([])) };
-    const alice = REGBY_BROKER_SOURCES[2];
-    if (alice?.kind !== 'profile') throw new Error('the third reference source is a profile');
-    expect(await resolveBrokerSource(alice, { pool, timeoutMs: 1_234 })).toBeNull();
-    expect(pool.querySync).toHaveBeenCalledWith([...alice.relays], expect.anything(), { maxWait: 617 });
+    const guardian = REGBY_BROKER_SOURCES[2];
+    if (guardian?.kind !== 'profile') throw new Error('the third reference source is a profile');
+    expect(await resolveBrokerSource(guardian, { pool, timeoutMs: 1_234 })).toBeNull();
+    expect(pool.querySync).toHaveBeenCalledWith([...guardian.relays], expect.anything(), { maxWait: 617 });
   });
 
   it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])('refuses a time limit of %s', async (timeoutMs) => {
@@ -349,22 +349,23 @@ describe('lookupBrokerKey', () => {
     await answer('regby.org', A);
     expect(lookup.getSnapshot()).toEqual({ status: 'resolving' });
     await answer('npub.cx', A);
-    expect(lookup.getSnapshot()).toEqual({ status: 'resolved', pubkey: A, by: ['regby@regby.org', 'regby@npub.cx'], against: [] });
+    expect(lookup.getSnapshot()).toEqual({ status: 'resolved', pubkey: A, by: ['regby@regby.org', 'regby@npub.cx'], against: [], unanswered: [] });
     expect(listener).toHaveBeenCalledOnce();
   });
 
-  it('keeps the key and names a late source that disagrees', async () => {
+  it.each([
+    ['disagrees', B, { against: ['regby@npub.cx'], unanswered: [] }],
+    ['fails', null, { against: [], unanswered: ['regby@npub.cx'] }],
+  ] as const)('keeps the key and names a late source that %s', async (_case, late, named) => {
     const { fetch, answer } = heldFetch();
     const lookup = lookupBrokerKey(SOURCES, { fetch });
     await answer('regby.org', A);
     await answer('nostr.box', A);
-    await answer('npub.cx', B);
-    expect(lookup.getSnapshot()).toEqual({
-      status: 'resolved',
-      pubkey: A,
-      by: ['regby@regby.org', 'regby@nostr.box'],
-      against: ['regby@npub.cx'],
-    });
+    const listener = vi.fn();
+    lookup.subscribe(listener);
+    await answer('npub.cx', late);
+    expect(lookup.getSnapshot()).toEqual({ status: 'resolved', pubkey: A, by: ['regby@regby.org', 'regby@nostr.box'], ...named });
+    expect(listener).toHaveBeenCalledOnce();
   });
 
   it('gives the same snapshot until the verdict changes', async () => {
@@ -406,12 +407,12 @@ describe('lookupBrokerKey', () => {
 });
 
 describe('checkBrokerSources', () => {
-  const alice = (npub: string, label = 'Alice'): BrokerSource => ({ kind: 'profile', label, npub, relays: ['wss://profiles.regby.test'] });
+  const guardian = (npub: string, label = 'regby Guardian'): BrokerSource => ({ kind: 'profile', label, npub, relays: ['wss://profiles.regby.test'] });
   const npubA = npubEncode(A);
 
   it('takes sources each run by a different party', () => {
     expect(() => checkBrokerSources(REGBY_BROKER_SOURCES, 2)).not.toThrow();
-    expect(() => checkBrokerSources([nip05('regby@regby.org'), alice(npubA)], 2)).not.toThrow();
+    expect(() => checkBrokerSources([nip05('regby@regby.org'), guardian(npubA)], 2)).not.toThrow();
   });
 
   it.each([
@@ -420,11 +421,11 @@ describe('checkBrokerSources', () => {
     ['fewer sources than the quorum', [nip05('regby@regby.org')], 2],
     ['two names on one domain', [nip05('regby@regby.org'), nip05('other@REGBY.org')], 2],
     ['a bare domain and a name on it', [nip05('regby.org'), nip05('regby@regby.org')], 2],
-    ['one profile twice', [alice(npubA, 'one'), alice(npubA, 'two')], 2],
+    ['one profile twice', [guardian(npubA, 'one'), guardian(npubA, 'two')], 2],
     ['a shared label', [nip05('regby@regby.org'), { ...nip05('regby@nostr.box'), label: 'regby@regby.org' }], 2],
     ['an address that is not NIP-05', [nip05('regby@regby.org'), nip05('not an address')], 2],
-    ['a profile that is not an npub', [nip05('regby@regby.org'), alice(A)], 2],
-    ['a profile with no relays', [nip05('regby@regby.org'), { ...alice(npubA), relays: [] }], 2],
+    ['a profile that is not an npub', [nip05('regby@regby.org'), guardian(A)], 2],
+    ['a profile with no relays', [nip05('regby@regby.org'), { ...guardian(npubA), relays: [] }], 2],
     ['a kind it cannot ask', [nip05('regby@regby.org'), { kind: 'dns', label: 'dns', address: 'regby.org' } as unknown as BrokerSource], 2],
   ] as const)('refuses %s', (_case, sources, quorum) => {
     expect(() => checkBrokerSources(sources, quorum)).toThrow(TypeError);
@@ -442,6 +443,7 @@ describe('resolveBrokerKey', () => {
       pubkey: A,
       by: ['regby@regby.org', 'regby@nostr.box'],
       against: [],
+      unanswered: [],
     });
     // Settled, the lookup stops asking.
     expect(hanging.mock.calls[0]?.[1].signal?.aborted).toBe(true);
@@ -476,7 +478,7 @@ describe('the reference broker sources', () => {
   it.each([
     ['production', REGBY_BROKER_SOURCES],
     ['staging', REGBY_STAGING_BROKER_SOURCES],
-  ])('give %s three parties, one of them a signpost profile', (_env, sources) => {
+  ])('give %s three parties, one of them a guardian profile', (_env, sources) => {
     expect(() => checkBrokerSources(sources, DEFAULT_BROKER_QUORUM)).not.toThrow();
     expect(sources).toHaveLength(3);
     expect(sources.filter((source) => source.kind === 'profile')).toHaveLength(1);

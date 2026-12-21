@@ -66,8 +66,9 @@ const sameVerdict = (a: BrokerKey, b: BrokerKey): boolean => JSON.stringify(a) =
 
 /**
  * Ask every source at once and tally as each answers. A `resolved` verdict
- * may still gain names in `against` as late sources answer; its key never
- * changes. Throws a `TypeError` for sources `checkBrokerSources` refuses.
+ * may still gain names in `against` or `unanswered` as late sources answer or
+ * reach their deadline; its key never changes. Throws a `TypeError` for
+ * sources `checkBrokerSources` refuses.
  */
 export function lookupBrokerKey(sources: readonly BrokerSource[], options: BrokerKeyOptions = {}): BrokerKeyLookup {
   const quorum = options.quorum ?? DEFAULT_BROKER_QUORUM;
@@ -112,10 +113,10 @@ export function lookupBrokerKey(sources: readonly BrokerSource[], options: Broke
 
 /**
  * The verdict as soon as it is settled: the first `resolved`, or `mismatch`
- * or `failed`. Sources still out are then dropped, so a late outvoted source
- * is not reported; `lookupBrokerKey` keeps listening for it. Rejects with
- * `aborted` when `signal` aborts first, and with a `TypeError` for sources
- * `checkBrokerSources` refuses.
+ * or `failed`. Sources still out are then dropped, so a late outvoted or
+ * failed source is not reported; `lookupBrokerKey` keeps listening for it.
+ * Rejects with `aborted` when `signal` aborts first, and with a `TypeError`
+ * for sources `checkBrokerSources` refuses.
  */
 export async function resolveBrokerKey(sources: readonly BrokerSource[], options: BrokerKeyOptions = {}): Promise<SettledBrokerKey> {
   const { signal } = options;

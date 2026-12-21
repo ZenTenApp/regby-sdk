@@ -34,7 +34,7 @@ describe('useBrokerKey', () => {
     const { result } = renderHook(() => useBrokerKey(SOURCES, { fetch }));
     expect(result.current).toEqual({ status: 'resolving' });
     await waitFor(() =>
-      expect(result.current).toEqual({ status: 'resolved', pubkey: A, by: ['regby@regby.org', 'regby@nostr.box'], against: [] }),
+      expect(result.current).toEqual({ status: 'resolved', pubkey: A, by: ['regby@regby.org', 'regby@nostr.box'], against: [], unanswered: [] }),
     );
   });
 

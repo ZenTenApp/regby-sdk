@@ -30,9 +30,11 @@ export type BrokerKey =
   /**
    * Final: no source still out could give another key the quorum. `by` names
    * the sources that named `pubkey`; `against` those that named another key,
-   * outvoted, which is worth a warning.
+   * outvoted; `unanswered` those that failed: down, past the deadline, or
+   * unreadable. Either of the last two is worth a warning. A source still out
+   * is in no list until it answers or times out.
    */
-  | { status: 'resolved'; pubkey: string; by: readonly string[]; against: readonly string[] }
+  | { status: 'resolved'; pubkey: string; by: readonly string[]; against: readonly string[]; unanswered: readonly string[] }
   /** Sources named different keys and no one key is final. */
   | { status: 'mismatch'; sources: readonly string[] }
   /** Too few sources answered to reach the quorum. */

@@ -14,8 +14,8 @@ import type { BrokerSource } from '../broker-key/types';
  */
 export const REGBY_REFERENCE_RELAYS: readonly string[] = ['wss://dm1.zentext.me', 'wss://dm2.nostr.box'];
 
-/** Relays that carry the signpost profiles' kind 0: profile indexers, not DM relays. */
-const SIGNPOST_RELAYS: readonly string[] = ['wss://purplepag.es', 'wss://relay.primal.net', 'wss://relay.snort.social'];
+/** Relays that carry the guardian profiles' kind 0: profile indexers, not DM relays. */
+const GUARDIAN_RELAYS: readonly string[] = ['wss://purplepag.es', 'wss://relay.primal.net', 'wss://relay.snort.social'];
 
 /**
  * Where the public broker's key is published, for `@regby/sdk/broker-key`:
@@ -28,9 +28,9 @@ export const REGBY_BROKER_SOURCES: readonly BrokerSource[] = [
   { kind: 'nip05', label: 'regby@nostr.box', address: 'regby@nostr.box' },
   {
     kind: 'profile',
-    label: 'Alice for ReGBY',
+    label: 'regby Guardian',
     npub: 'npub1jttzggaszvtnky6mdkh89934ss9230xkddrzzkz0tw8yd5ksuryq2pvu3x',
-    relays: SIGNPOST_RELAYS,
+    relays: GUARDIAN_RELAYS,
   },
 ];
 
@@ -40,8 +40,8 @@ export const REGBY_STAGING_BROKER_SOURCES: readonly BrokerSource[] = [
   { kind: 'nip05', label: 'regby-staging@nostr.box', address: 'regby-staging@nostr.box' },
   {
     kind: 'profile',
-    label: 'Alice for ReGBY Staging',
+    label: 'regby-staging Guardian',
     npub: 'npub12qu4lrvzgahv5lmsn8pdx20fysz206fh2ga2fmd75kxehrhlluyqvq43tu',
-    relays: SIGNPOST_RELAYS,
+    relays: GUARDIAN_RELAYS,
   },
 ];

@@ -128,7 +128,7 @@ export function Pair() {
 | `useRedeem()` | `{ redeem, redeemed, status, error, reset }` | customer: `redeem(input)`, the code as typed or as a number, resolves with the [`Redeemed`](../sdk#redeemed), or null on failure |
 | `useSendFollowUp()` | `{ send, status, error, reset }` | customer: `send(redeemed, text)` resolves true once a relay took it |
 | `useFollowUps(listener, { since, onError })` | `void` | merchant: calls `listener` with each [`FollowUp`](../sdk#followup) while mounted |
-| `useBrokerKey(sources, { quorum, timeoutMs, fetch, pool })` | `BrokerKey` | the broker's key by quorum: `resolving`, then `resolved` (`pubkey`, `by`, `against`), `mismatch` or `failed` |
+| `useBrokerKey(sources, { quorum, timeoutMs, fetch, pool })` | `BrokerKey` | the broker's key by quorum: `resolving`, then `resolved` (`pubkey`, `by`, `against`, `unanswered`), `mismatch` or `failed` |
 | `useRegbyClient()` | `RegbyClient \| null` | the provider's client, null while signed out; throws outside a `RegbyProvider` |
 
 The action hooks share these fields:
