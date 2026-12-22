@@ -2,7 +2,7 @@ import type { BrokerSource } from '../broker-key/types';
 
 /**
  * The reference DM relays: NIP-42 AUTH, `client` tag required, NIP-40
- * expiration capped at 72 h, events capped at 4096 bytes. Both take either
+ * expiration honoured, events capped at 4096 bytes. Both take either
  * envelope. The broker also reads wss://dm3.npub.cx, which is left out: it
  * takes a gift wrap only from a client logged in as the wrap's author, which
  * a one-time key never is (probed 2026-11-29), so under NIP-17, and for every

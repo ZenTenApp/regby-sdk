@@ -540,8 +540,7 @@ reporter.close();
 - The same report goes out once, and at most 20 per reporter. When no relay
   takes one it is tried once more after `retryMs` (60 s), then dropped.
 - Relays are asked to keep a report for 10 days, less a minute for clock
-  skew (`expirySeconds`). A relay that caps `expiration` lower refuses it: the
-  reference relays cap at 72 hours until they make an exception for Guardian.
+  skew (`expirySeconds`). A relay that caps `expiration` lower refuses it.
 
 ## Testing your app
 
@@ -563,11 +562,13 @@ const regby = createRegbyClient({
 ```
 
 The memory relays behave like the reference DM relays where it matters (AUTH
-before reads, DMs only to their parties, size and `expiration` caps, `client`
-tag, one relay refusing gift wraps), and the fake broker follows the spec's
-state machine: retries, conflicts and their notices, expired, locked, busy. Use
-`broker.setBusy(true)`, `network.relay(url).setDown(true)` and
-`wedgeAuthFor(pubkey)` to test failure paths.
+before reads, DMs only to their parties, a size cap, `client` tag, one relay
+refusing gift wraps). They also refuse an `expiration` past the spec's 72 hours,
+to catch an app that breaks it; raise `maxExpirySeconds` to test reports to
+Guardian. The fake broker follows the spec's state machine: retries, conflicts
+and their notices, expired, locked, busy. Use `broker.setBusy(true)`,
+`network.relay(url).setDown(true)` and `wedgeAuthFor(pubkey)` to test failure
+paths.
 
 ## Runtime floors
 

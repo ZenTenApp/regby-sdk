@@ -43,8 +43,8 @@ export function codeTagMismatch(tags: Tags, code: string, strict: boolean): bool
 
 /**
  * The tags relays read and enforce: on a kind 4 itself, or on the wrap
- * around a NIP-17 message. The DM relays refuse a write without `client`
- * and an `expiration` past 72 hours.
+ * around a NIP-17 message. The DM relays refuse a write without `client`;
+ * the spec keeps the `expiration` of requests and replies within 72 hours.
  */
 export function relayTags(expiresAt: number, clientName: string): string[][] {
   return [

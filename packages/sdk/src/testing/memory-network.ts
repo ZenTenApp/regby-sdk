@@ -28,7 +28,7 @@ export interface MemoryRelayOptions {
   challengeDelayMs?: number;
   /** Default 4096. */
   maxEventBytes?: number;
-  /** The furthest `expiration` it takes, in seconds. Default 72 h; reports to Guardian need 10 days. */
+  /** The furthest `expiration` it takes, in seconds. Default 72 h, the spec's limit on requests and replies; reports to Guardian need 10 days. */
   maxExpirySeconds?: number;
 }
 

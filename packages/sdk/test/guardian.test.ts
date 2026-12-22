@@ -247,7 +247,7 @@ describe('delivery', () => {
   });
 
   it('gives up after the retry, having sealed the report once', async () => {
-    // Relays still on their 72 h cap refuse a report that asks for 10 days.
+    // Memory relays refuse an expiration past 72 h by default, so every try fails.
     const network = createMemoryNetwork();
     const { signer, signEvent } = watchedSigner();
     const warn = vi.fn();

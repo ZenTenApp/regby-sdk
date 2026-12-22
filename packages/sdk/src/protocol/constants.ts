@@ -36,10 +36,10 @@ export const CODE_ANSWER_SECONDS = 60 * 60;
 /** A number is never issued again within 72 hours; past that it answers `regby_code_not_found`. */
 export const CODE_REUSE_SECONDS = 72 * 60 * 60;
 
-/** The DM relays drop an event whose NIP-40 expiration is further out than this. */
+/** The furthest NIP-40 expiration the spec allows on a request or reply, from its `created_at`. */
 export const MAX_EXPIRY_SECONDS = 72 * 60 * 60;
 
-/** What a request asks: one minute under the relays' cap, to absorb clock skew. */
+/** What a request asks: one minute under that limit, to absorb clock skew. */
 export const DEFAULT_EVENT_EXPIRY_SECONDS = MAX_EXPIRY_SECONDS - 60;
 
 /** The reference broker's `REGBY_CLOCK_SKEW_SECONDS`. Set per broker in `BrokerConfig`. */

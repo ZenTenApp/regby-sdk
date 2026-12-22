@@ -24,8 +24,8 @@ import type { GuardianReporter, GuardianReporterOptions, Incident, ReporterPool 
 
 /**
  * How long relays keep a report: 10 days, less a minute to absorb clock skew
- * at a relay that allows exactly 10. Past `MAX_EXPIRY_SECONDS`, so the relays
- * must allow it for Guardian.
+ * at a relay that allows exactly 10. `MAX_EXPIRY_SECONDS` bounds requests and
+ * replies, not reports.
  */
 export const DEFAULT_REPORT_EXPIRY_SECONDS = 10 * 24 * 60 * 60 - 60;
 
