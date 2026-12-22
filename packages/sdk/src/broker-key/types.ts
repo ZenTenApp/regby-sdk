@@ -9,15 +9,24 @@ import type { Event as NostrEvent } from 'nostr-tools/pure';
 export type BrokerSource =
   /** A NIP-05 name, `name@domain`: the key its domain's nostr.json lists. */
   | { kind: 'nip05'; label: string; address: string }
-  /** A profile whose newest kind 0 `about` names the key as its one npub, read from `relays`. */
+  /** A profile whose newest kind 0 `about` names the key, as its one npub or 64 hex, read from `relays`. */
   | { kind: 'profile'; label: string; npub: string; relays: readonly string[] };
 
-/** What one source said: nothing yet, a key, or nothing usable. */
+/** What one source said: nothing yet, a key (hex), or nothing usable. */
 export type SourceAnswer = { status: 'pending' } | { status: 'named'; pubkey: string } | { status: 'failed' };
 
 export interface LabelledAnswer {
   label: string;
   answer: SourceAnswer;
+}
+
+/**
+ * What each source said so far, in the order the sources were given: for
+ * showing and reporting what went wrong. The key to use is a `resolved`
+ * verdict's `pubkey`, never one picked from here.
+ */
+interface Answers {
+  answers: readonly LabelledAnswer[];
 }
 
 /**
@@ -34,11 +43,11 @@ export type BrokerKey =
    * unreadable. Either of the last two is worth a warning. A source still out
    * is in no list until it answers or times out.
    */
-  | { status: 'resolved'; pubkey: string; by: readonly string[]; against: readonly string[]; unanswered: readonly string[] }
+  | ({ status: 'resolved'; pubkey: string; by: readonly string[]; against: readonly string[]; unanswered: readonly string[] } & Answers)
   /** Sources named different keys and no one key is final. */
-  | { status: 'mismatch'; sources: readonly string[] }
+  | ({ status: 'mismatch'; sources: readonly string[] } & Answers)
   /** Too few sources answered to reach the quorum. */
-  | { status: 'failed' };
+  | ({ status: 'failed' } & Answers);
 
 /**
  * A verdict no further answer turns into a key. With a quorum of 3 or more,

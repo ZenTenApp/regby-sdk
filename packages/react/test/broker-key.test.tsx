@@ -35,20 +35,47 @@ describe('useBrokerKey', () => {
     const { result } = renderHook(() => useBrokerKey(SOURCES, { fetch }));
     expect(result.current).toEqual({ status: 'resolving' });
     await waitFor(() =>
-      expect(result.current).toEqual({ status: 'resolved', pubkey: A, by: ['regby@regby.org', 'regby@nostr.box'], against: [], unanswered: [] }),
+      expect(result.current).toEqual({
+        status: 'resolved',
+        pubkey: A,
+        by: ['regby@regby.org', 'regby@nostr.box'],
+        against: [],
+        unanswered: [],
+        answers: [
+          { label: 'regby@regby.org', answer: { status: 'named', pubkey: A } },
+          { label: 'regby@nostr.box', answer: { status: 'named', pubkey: A } },
+        ],
+      }),
     );
   });
 
   it('blocks when the names list different keys', async () => {
     const fetch = nostrJson({ 'regby.org': A, 'nostr.box': B });
     const { result } = renderHook(() => useBrokerKey(SOURCES, { fetch }));
-    await waitFor(() => expect(result.current).toEqual({ status: 'mismatch', sources: ['regby@regby.org', 'regby@nostr.box'] }));
+    await waitFor(() =>
+      expect(result.current).toEqual({
+        status: 'mismatch',
+        sources: ['regby@regby.org', 'regby@nostr.box'],
+        answers: [
+          { label: 'regby@regby.org', answer: { status: 'named', pubkey: A } },
+          { label: 'regby@nostr.box', answer: { status: 'named', pubkey: B } },
+        ],
+      }),
+    );
   });
 
   it('fails when a name is not listed', async () => {
     const fetch = nostrJson({ 'regby.org': A });
     const { result } = renderHook(() => useBrokerKey(SOURCES, { fetch }));
-    await waitFor(() => expect(result.current).toEqual({ status: 'failed' }));
+    await waitFor(() =>
+      expect(result.current).toEqual({
+        status: 'failed',
+        answers: [
+          { label: 'regby@regby.org', answer: { status: 'named', pubkey: A } },
+          { label: 'regby@nostr.box', answer: { status: 'failed' } },
+        ],
+      }),
+    );
   });
 
   it('asks once per mount, however often it renders', () => {
@@ -105,14 +132,14 @@ describe('useBrokerKey', () => {
 });
 
 describe('useBrokerKeyReports', () => {
-  const FAILED: BrokerKey = { status: 'failed' };
-  const MISMATCH: BrokerKey = { status: 'mismatch', sources: ['regby@regby.org', 'regby@nostr.box'] };
+  const FAILED: BrokerKey = { status: 'failed', answers: [] };
+  const MISMATCH: BrokerKey = { status: 'mismatch', sources: ['regby@regby.org', 'regby@nostr.box'], answers: [] };
   interface Props {
     reporter: IncidentReporter | null;
     verdict: BrokerKey;
   }
 
-  it('hands each verdict to the reporter, one reached before sign-in included', () => {
+  it('hands each verdict to the reporter, one reached before the reporter included', () => {
     const report = vi.fn<IncidentReporter['report']>();
     const reporter = { report };
     const initialProps: Props = { reporter: null, verdict: FAILED };

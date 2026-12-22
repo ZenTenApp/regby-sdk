@@ -17,11 +17,13 @@ export function tallyBrokerKey(answers: readonly LabelledAnswer[], quorum: numbe
   const ranked = [...votes].sort(([, a], [, b]) => b.length - a.length);
   const [top, runnerUp] = ranked;
   const topVotes = top?.[1].length ?? 0;
+  // A copy: the lookup puts later answers into its own array.
+  const said = [...answers];
   if (top !== undefined && topVotes >= quorum && (runnerUp?.[1].length ?? 0) + pending < quorum) {
     const against = ranked.slice(1).flatMap(([, labels]) => labels);
-    return { status: 'resolved', pubkey: top[0], by: top[1], against, unanswered };
+    return { status: 'resolved', pubkey: top[0], by: top[1], against, unanswered, answers: said };
   }
   if (pending > 0 && topVotes + pending >= quorum) return { status: 'resolving' };
-  if (votes.size > 1) return { status: 'mismatch', sources: ranked.flatMap(([, labels]) => labels) };
-  return { status: 'failed' };
+  if (votes.size > 1) return { status: 'mismatch', sources: ranked.flatMap(([, labels]) => labels), answers: said };
+  return { status: 'failed', answers: said };
 }

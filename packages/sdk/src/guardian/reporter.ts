@@ -1,8 +1,9 @@
 /**
- * Sends Guardian what went wrong, as NIP-17 messages from the user's own key.
- * It has its own sockets and lifetime, apart from any client: a broker key
- * warning comes before there is a client, and an app may close its client
- * while a report is still on its way.
+ * Sends Guardian what went wrong, as NIP-17 messages from a throwaway key of
+ * the reporter's own: the user is never asked to sign one, and no report
+ * names them. It has its own sockets and lifetime, apart from any client: a
+ * broker key warning comes before there is a client, and an app may close its
+ * client while a report is still on its way.
  */
 import { SimplePool } from 'nostr-tools/pool';
 import type { VerifiedEvent } from 'nostr-tools/pure';
@@ -17,9 +18,8 @@ import { wrapMessage } from '../envelope/nip17';
 import { fitsRelays } from '../protocol/limits';
 import { relayTags } from '../protocol/tags';
 import { systemClock, unixSeconds } from '../protocol/time';
-import { generateLocalSigner } from '../signers/local';
-import type { Cipher, EventSigner, RegbySigner } from '../types';
-import { incidentLines } from './report';
+import { generateLocalSigner, type LocalSigner } from '../signers/local';
+import { incidentText, type IncidentText } from './report';
 import type { GuardianReporter, GuardianReporterOptions, Incident, ReporterPool } from './types';
 
 /**
@@ -34,18 +34,25 @@ const DEFAULT_RETRY_MS = 60_000;
 /** Reports one reporter sends at most, so a fault that keeps changing its words cannot flood Guardian. */
 const REPORTS_MAX = 20;
 
-/** How long the user has to approve sealing a report in an extension. */
-const SEAL_TIMEOUT_MS = 60_000;
-
-/** `lines` as one text the relays carry, dropping from the end what does not fit. */
-function fittingText(lines: readonly string[]): string {
-  const kept = [...lines];
-  while (kept.length > 1 && !fitsRelays(kept.join('\n'))) kept.pop();
-  return kept.join('\n');
+/**
+ * The report as one text the relays carry: what happened, the details, then
+ * which app and when. Details are cut from the end when it does not fit: a
+ * long list of relays is what may go.
+ */
+function reportText({ summary, details }: IncidentText, footer: readonly string[]): string {
+  const kept = [...details];
+  const text = (): string =>
+    [summary, kept, footer]
+      .filter((section) => section.length > 0)
+      .map((section) => section.join('\n'))
+      .join('\n\n');
+  while (kept.length > 0 && !fitsRelays(text())) kept.pop();
+  // A cut between two blocks leaves the blank line that parted them.
+  while (kept[kept.length - 1] === '') kept.pop();
+  return text();
 }
 
 class Reporter implements GuardianReporter {
-  private readonly signer: RegbySigner;
   private readonly guardian: string;
   private readonly relays: readonly string[];
   private readonly clientName: string;
@@ -57,7 +64,9 @@ class Reporter implements GuardianReporter {
   private readonly clock: () => number;
   /** What was reported, so a warning that keeps coming back is sent once. */
   private readonly reported = new Set<string>();
-  /** One delivery at a time, so an extension never shows two reports' prompts at once. */
+  /** Every report's sender, made at the first: Guardian reads one reporter's reports as one conversation. */
+  private sender: LocalSigner | null = null;
+  /** One delivery at a time, so a burst of reports opens one set of sockets at a time and arrives in order. */
   private queue: Promise<void> = Promise.resolve();
   private closed = false;
   /** Settles on `close()`, which cuts short a wait before a retry. */
@@ -68,7 +77,6 @@ class Reporter implements GuardianReporter {
     assertClientName(options.clientName);
     const expirySeconds = options.expirySeconds ?? DEFAULT_REPORT_EXPIRY_SECONDS;
     if (!Number.isInteger(expirySeconds) || expirySeconds <= 0) throw new TypeError('expirySeconds must be a whole number of at least 1');
-    this.signer = options.signer;
     this.guardian = hexPubkey(options.guardian, 'guardian');
     this.relays = options.relays;
     this.clientName = options.clientName;
@@ -81,56 +89,48 @@ class Reporter implements GuardianReporter {
   }
 
   report(incident: Incident): void {
-    const { nip44 } = this.signer;
-    if (this.closed || nip44 === null) return;
-    const lines = incidentLines(incident);
-    if (lines === null) return;
-    const said = lines.join('\n');
-    if (this.reported.has(said) || this.reported.size >= REPORTS_MAX) return;
-    this.reported.add(said);
+    if (this.closed) return;
+    const said = incidentText(incident);
+    if (said === null) return;
+    const key = [...said.summary, ...said.details].join('\n');
+    if (this.reported.has(key) || this.reported.size >= REPORTS_MAX) return;
+    this.reported.add(key);
 
     const now = this.clock();
-    const [headline = '', ...details] = lines;
-    // Details last: a long list of relays is what may be cut.
-    const text = fittingText([headline, `app: ${this.app}`, `sdk: ${SDK_VERSION}`, `time: ${new Date(now).toISOString()}`, ...details]);
-    // Held only while a report needs it, so an idle reporter keeps no key alive.
-    const release = this.signer.retain?.() ?? (() => undefined);
-    this.queue = this.queue
-      .then(() => this.deliver(nip44, text, unixSeconds(now)))
-      .catch(() => this.logger.warn('Report dropped'))
-      .finally(release);
+    const text = reportText(said, [`App: ${this.app}`, `SDK Version: ${SDK_VERSION}`, `Time: ${new Date(now).toISOString()}`]);
+    const sender = (this.sender ??= generateLocalSigner());
+    this.queue = this.queue.then(() => this.deliver(sender, text, unixSeconds(now))).catch(() => this.logger.warn('Report dropped'));
   }
 
   close(): void {
     this.closed = true;
+    this.sender?.dispose();
     this.ended.resolve(null);
   }
 
   /** Send one report, trying once more later when no relay took it. */
-  private async deliver(nip44: Cipher, text: string, createdAt: number): Promise<void> {
-    let sealed: VerifiedEvent | null = null;
-    // Sealed once and only when a relay is there to take it: each seal may be two extension prompts.
-    const wrap = async (): Promise<VerifiedEvent> => (sealed ??= await this.seal(nip44, text, createdAt));
-    if (await this.attempt(wrap)) return;
+  private async deliver(sender: LocalSigner, text: string, createdAt: number): Promise<void> {
+    // close() wiped the sender: sealing now would only fail.
+    if (this.isClosed()) return;
+    const report = await this.seal(sender, text, createdAt);
+    if (await this.attempt(report)) return;
     // Timing out is this wait's normal end.
     await withTimeout(this.ended.promise, this.retryMs).catch(() => undefined);
-    if ((await this.attempt(wrap)) || this.isClosed()) return;
+    if ((await this.attempt(report)) || this.isClosed()) return;
     this.logger.warn('No relay took the report');
   }
 
   /** One round over the relays on sockets of its own; resolves whether any relay took the report. */
-  private async attempt(wrap: () => Promise<VerifiedEvent>): Promise<boolean> {
+  private async attempt(report: VerifiedEvent): Promise<boolean> {
     if (this.isClosed()) return false;
-    // The relays want a login, any login. A throwaway one spares the user a
-    // prompt per relay and does not tell the relays who is reporting.
+    // The relays want a login, any login: a fresh one each round, so no relay
+    // can tie two rounds together.
     const login = generateLocalSigner();
     const pool = this.createPool();
     const gate = new RelayGate(pool, (template) => login.signEvent(template), DEFAULT_TIMEOUTS, this.logger);
     try {
       const { ready } = await gate.ready(this.relays);
       if (ready.length === 0 || this.isClosed()) return false;
-      const report = await wrap();
-      if (this.isClosed()) return false;
       const { accepted } = await gate.publish(ready, report);
       return accepted > 0;
     } finally {
@@ -139,22 +139,11 @@ class Reporter implements GuardianReporter {
     }
   }
 
-  private async seal(nip44: Cipher, text: string, createdAt: number): Promise<VerifiedEvent> {
+  private async seal(sender: LocalSigner, text: string, createdAt: number): Promise<VerifiedEvent> {
     const template = { created_at: createdAt, tags: [['p', this.guardian]], content: text };
     const tags = relayTags(createdAt + this.expirySeconds, this.clientName);
-    // The encrypt prompt may be answered after close() or the timeout: no second prompt then.
-    const signer: EventSigner = {
-      pubkey: this.signer.pubkey,
-      signEvent: (event) => (this.closed ? Promise.reject(new Error('The reporter is closed')) : this.signer.signEvent(event)),
-    };
-    try {
-      const { wrap } = await withTimeout(wrapMessage(signer, nip44, this.guardian, template, tags), SEAL_TIMEOUT_MS);
-      return wrap;
-    } catch (err) {
-      // The user said no, or the signer is broken: either way, do not ask again.
-      this.close();
-      throw err;
-    }
+    const { wrap } = await wrapMessage(sender, sender.nip44, this.guardian, template, tags);
+    return wrap;
   }
 
   /** A call, since `close()` may run during any await and a narrowed field would not show it. */
@@ -164,9 +153,9 @@ class Reporter implements GuardianReporter {
 }
 
 /**
- * A reporter for one signed-in identity. Creating it does nothing until the
- * first report, so it is safe in a React render. Throws a `TypeError` for
- * options it cannot use.
+ * A reporter, one per page or app run: it needs no signed-in user. Creating
+ * it does nothing until the first report, so it is safe in a React render.
+ * Throws a `TypeError` for options it cannot use.
  */
 export function createGuardianReporter(options: GuardianReporterOptions): GuardianReporter {
   return new Reporter(options);

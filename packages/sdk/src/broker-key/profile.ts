@@ -1,5 +1,5 @@
 /**
- * A guardian profile: the one npub its kind 0 `about` names. Only the newest
+ * A guardian profile: the one key its kind 0 `about` names. Only the newest
  * kind 0 counts, checked here rather than trusted from the relays, since an
  * older one may name a retired key.
  */
@@ -11,14 +11,15 @@ import { isRecord } from './json';
 import type { ProfilePool } from './types';
 
 const PROFILE_KIND = 0;
-const NPUB_RE = /npub1[02-9ac-hj-np-z]{58}/g;
+/** A key as an `about` may write it: an npub, or 64 lowercase hex not part of a longer run. */
+const KEY_RE = /npub1[02-9ac-hj-np-z]{58}|\b[0-9a-f]{64}\b/g;
 
 /**
- * The hex key of the single npub in a kind 0 content's `about`, or null when
- * it names none, several, or the content is not a profile. The same npub
- * written twice counts once.
+ * The single key a kind 0 content's `about` names, as hex, or null when it
+ * names none, several, an npub that does not decode, or the content is not a
+ * profile. The same key written twice, as npub or hex, counts once.
  */
-export function npubInAbout(content: string): string | null {
+export function keyInAbout(content: string): string | null {
   let profile: unknown;
   try {
     profile = JSON.parse(content);
@@ -27,9 +28,9 @@ export function npubInAbout(content: string): string | null {
   }
   const about = isRecord(profile) ? profile.about : undefined;
   if (typeof about !== 'string') return null;
-  const named = new Set(about.match(NPUB_RE));
+  const named = new Set((about.match(KEY_RE) ?? []).map((key) => (key.startsWith('npub1') ? npubToHex(key) : key)));
   const [only] = named;
-  return named.size === 1 && only !== undefined ? npubToHex(only) : null;
+  return named.size === 1 && typeof only === 'string' ? only : null;
 }
 
 /** NIP-01's pick among replaceable events: the newest, then the lowest id. */
@@ -77,7 +78,7 @@ export async function readProfileAbout(npub: string, relays: readonly string[], 
     const events = await pool.querySync([...relays], { kinds: [PROFILE_KIND], authors: [author] }, { maxWait: options.maxWait });
     if (aborted()) return null;
     const profile = newestEvent(events.filter((event) => event.kind === PROFILE_KIND && event.pubkey === author && verifyEvent(event)));
-    return profile === null ? null : npubInAbout(profile.content);
+    return profile === null ? null : keyInAbout(profile.content);
   } catch {
     return null;
   } finally {

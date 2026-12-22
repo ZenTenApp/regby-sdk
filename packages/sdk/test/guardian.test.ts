@@ -2,7 +2,7 @@ import { npubEncode } from 'nostr-tools/nip19';
 import { verifyEvent, type Event as NostrEvent } from 'nostr-tools/pure';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { BrokerKey } from '../src/broker-key/types';
+import type { BrokerKey, LabelledAnswer, SourceAnswer } from '../src/broker-key/types';
 import { CodeSessionImpl } from '../src/client/code-session';
 import { SILENT_LOGGER } from '../src/client/defaults';
 import { generateLocalSigner, type LocalSigner, type RegbyClientOptions } from '../src/client/index';
@@ -21,10 +21,10 @@ import {
   type ChatMessage,
   type RegbyErrorReason,
 } from '../src/index';
+import { fitsRelays } from '../src/protocol/limits';
 import { createMemoryNetwork, type MemoryNetwork, type MemoryRelayOptions } from '../src/testing/index';
-import type { Cipher, RegbySigner } from '../src/types';
 import { version } from '../package.json';
-import { harness, nip04Only, settle, waitForSnapshot, type Harness } from './helpers';
+import { harness, settle, waitForSnapshot, type Harness } from './helpers';
 
 const TEN_DAYS = 10 * 24 * 60 * 60;
 const DM1 = 'wss://dm1.regby.test';
@@ -45,7 +45,6 @@ afterEach(() => {
 
 function reporterOn(network: MemoryNetwork, options: Partial<GuardianReporterOptions> = {}): GuardianReporter {
   const reporter = createGuardianReporter({
-    signer: generateLocalSigner(),
     guardian: guardian.pubkey,
     relays: network.relays,
     clientName: 'my-app',
@@ -55,12 +54,6 @@ function reporterOn(network: MemoryNetwork, options: Partial<GuardianReporterOpt
   });
   reporters.push(reporter);
   return reporter;
-}
-
-/** `signer`, with a spy on each signature it is asked for. */
-function watchedSigner(signer: RegbySigner = generateLocalSigner()) {
-  const signEvent = vi.fn<RegbySigner['signEvent']>((template) => signer.signEvent(template));
-  return { signer: { ...signer, signEvent } satisfies RegbySigner, signEvent };
 }
 
 /** Every report on `url`, wrap and message, oldest first. */
@@ -76,6 +69,9 @@ async function reportsOn(network: MemoryNetwork, url = DM1): Promise<{ wrap: Nos
   });
 }
 
+/** A report's text without the footer every report ends with. */
+const withoutFooter = (text: string): string => text.slice(0, text.indexOf('\n\nApp: '));
+
 /** The first `count` reports' texts, once they are in. */
 async function texts(network: MemoryNetwork, count = 1): Promise<string[]> {
   return vi.waitFor(async () => {
@@ -90,20 +86,21 @@ const failure = (reason: RegbyErrorReason, message?: string): Incident => ({
   action: 'redeem',
   error: new RegbyError(reason, message === undefined ? {} : { relayFailures: [{ relay: DM2, stage: 'publish', message }] }),
 });
-const resolved = (lists: { against?: string[]; unanswered?: string[] } = {}): BrokerKey => ({
-  status: 'resolved',
-  pubkey: 'ab'.repeat(32),
-  by: ['one', 'two'],
-  against: lists.against ?? [],
-  unanswered: lists.unanswered ?? [],
-});
+
+const BROKER = 'ab'.repeat(32);
+const OTHER = 'cd'.repeat(32);
+const SOURCES = ['regby@regby.org', 'regby@nostr.box', 'regby Guardian'];
+const PENDING: SourceAnswer = { status: 'pending' };
+const FAILED: SourceAnswer = { status: 'failed' };
+const named = (pubkey: string): SourceAnswer => ({ status: 'named', pubkey });
+/** `answers` as the reference sources gave them, in order. */
+const answered = (...answers: SourceAnswer[]): LabelledAnswer[] => answers.map((answer, index) => ({ label: SOURCES[index] ?? String(index), answer }));
 
 describe('a report', () => {
-  it("is a NIP-17 message from the user's key that only Guardian can open, kept 10 days", async () => {
-    const signer = generateLocalSigner();
+  it('is a NIP-17 message from a throwaway key that only Guardian can open, kept 10 days', async () => {
     const now = Date.UTC(2026, 11, 21, 12);
     const network = createMemoryNetwork({ relays: RELAYS, clock: () => now });
-    reporterOn(network, { signer, appVersion: '2.0.0', clock: () => now }).report(failure('timeout'));
+    reporterOn(network, { appVersion: '2.0.0', clock: () => now }).report(failure('timeout'));
     await texts(network);
 
     for (const url of [DM1, DM2]) {
@@ -112,13 +109,12 @@ describe('a report', () => {
       expect(rest).toEqual([]);
       const { wrap, message } = report;
       expect(verifyEvent(wrap)).toBe(true);
-      // Relays see a one-time key, Guardian sees the user.
-      expect(wrap.pubkey).not.toBe(signer.pubkey);
-      expect(message.pubkey).toBe(signer.pubkey);
+      // Relays see a one-time key, Guardian the reporter's own.
+      expect(wrap.pubkey).not.toBe(message.pubkey);
       expect(wrap.created_at).toBe(now / 1000);
       expect(tagValue(wrap.tags, 'expiration')).toBe(String(now / 1000 + TEN_DAYS - 60));
       expect(tagValue(wrap.tags, 'client')).toBe('my-app');
-      expect(message.content).toBe(`error: timeout\napp: my-app 2.0.0\nsdk: ${version}\ntime: 2026-12-21T12:00:00.000Z\nduring: redeem`);
+      expect(message.content).toBe(`Error while redeeming a code: timeout\n\nApp: my-app 2.0.0\nSDK Version: ${version}\nTime: 2026-12-21T12:00:00.000Z`);
     }
   });
 
@@ -128,13 +124,16 @@ describe('a report', () => {
     expect(await texts(network)).toHaveLength(1);
   });
 
-  it("logs in to the relays under a throwaway key, never the user's", async () => {
+  it("comes from one throwaway key for all of a reporter's reports, and another reporter's from another", async () => {
     const network = createMemoryNetwork({ relays: RELAYS });
-    const { signer, signEvent } = watchedSigner();
-    reporterOn(network, { signer }).report(failure('timeout'));
-    await texts(network);
-    // The seal alone: one signature however many relays there are.
-    expect(signEvent.mock.calls.map(([template]) => template.kind)).toEqual([13]);
+    const first = reporterOn(network);
+    first.report(failure('timeout'));
+    first.report(failure('malformed'));
+    reporterOn(network).report(failure('no-relay'));
+    await texts(network, 3);
+    const sender = new Map((await reportsOn(network)).map(({ message }) => [message.content.split('\n')[0], message.pubkey]));
+    expect(sender.get('Error while redeeming a code: malformed')).toBe(sender.get('Error while redeeming a code: timeout'));
+    expect(sender.get('Error while redeeming a code: no-relay')).not.toBe(sender.get('Error while redeeming a code: timeout'));
   });
 
   it("quotes a relay's words on one line, cut short", async () => {
@@ -142,9 +141,9 @@ describe('a report', () => {
     reporterOn(network).report(failure('not-published', `blocked:\nerror: forged\u202E ${'x'.repeat(500)}`));
     const [text = ''] = await texts(network);
     const lines = text.split('\n');
-    expect(lines).toHaveLength(6);
-    expect(lines.at(-1)).toMatch(/^wss:\/\/dm2\.regby\.test publish: blocked: error: forged x+$/);
-    expect(lines.at(-1)?.length).toBeLessThan(200);
+    expect(lines).toHaveLength(8);
+    expect(lines.slice(2, 4)).toEqual(['Relays that failed:', expect.stringMatching(/^wss:\/\/dm2\.regby\.test publish: blocked: error: forged x+$/)]);
+    expect(lines[3]?.length).toBeLessThan(200);
   });
 
   it('quotes no key or code a relay repeats', async () => {
@@ -152,7 +151,7 @@ describe('a report', () => {
     const { pubkey } = generateLocalSigner();
     reporterOn(network).report(failure('not-published', `blocked: ${pubkey} (${npubEncode(pubkey)}) sent 1234\u200B5678`));
     const [text = ''] = await texts(network);
-    expect(text.split('\n').at(-1)).toBe(`${DM2} publish: blocked: [removed] ([removed]) sent [removed]`);
+    expect(text.split('\n')[3]).toBe(`${DM2} publish: blocked: [removed] ([removed]) sent [removed]`);
   });
 
   it('drops relay lines rather than outgrow what a relay takes', async () => {
@@ -160,9 +159,11 @@ describe('a report', () => {
     const relayFailures = Array.from({ length: 40 }, (_, i) => ({ relay: `wss://r${i}.test`, stage: 'publish' as const, message: 'x'.repeat(200) }));
     reporterOn(network).report({ kind: 'error', action: 'request', error: new RegbyError('not-published', { relayFailures }) });
     const [text = ''] = await texts(network);
-    expect(text).toContain('error: not-published');
+    expect(fitsRelays(text)).toBe(true);
+    expect(text).toContain('Error while requesting a code: not-published');
     expect(text).toContain('wss://r0.test');
     expect(text).not.toContain('wss://r39.test');
+    expect(text).toMatch(/\n\nApp: my-app\nSDK Version: .+\nTime: .+$/);
   });
 });
 
@@ -187,7 +188,7 @@ describe('what is reported', () => {
     const reporter = reporterOn(network);
     for (const reason of [...SKIPPED, ...REPORTED]) reporter.report(failure(reason));
     const sent = await texts(network, REPORTED.length);
-    expect(sent.map((text) => text.split('\n')[0])).toEqual(REPORTED.map((reason) => `error: ${reason}`));
+    expect(sent.map((text) => text.split('\n')[0])).toEqual(REPORTED.map((reason) => `Error while redeeming a code: ${reason}`));
   });
 
   it('sends every broker key verdict that warns or blocks, and no other', async () => {
@@ -195,21 +196,86 @@ describe('what is reported', () => {
     const reporter = reporterOn(network);
     const verdicts: BrokerKey[] = [
       { status: 'resolving' },
-      resolved(),
-      resolved({ unanswered: ['three'] }),
-      resolved({ against: ['three'] }),
-      { status: 'mismatch', sources: ['one', 'two'] },
-      { status: 'failed' },
+      { status: 'resolved', pubkey: BROKER, by: SOURCES, against: [], unanswered: [], answers: answered(named(BROKER), named(BROKER), named(BROKER)) },
+      {
+        status: 'resolved',
+        pubkey: BROKER,
+        by: ['regby@regby.org', 'regby@nostr.box'],
+        against: [],
+        unanswered: ['regby Guardian'],
+        answers: answered(named(BROKER), named(BROKER), FAILED),
+      },
+      {
+        status: 'resolved',
+        pubkey: BROKER,
+        by: ['regby@regby.org', 'regby Guardian'],
+        against: ['regby@nostr.box'],
+        unanswered: [],
+        answers: answered(named(BROKER), named(OTHER), named(BROKER)),
+      },
+      { status: 'mismatch', sources: ['regby@regby.org', 'regby@nostr.box'], answers: answered(named(BROKER), named(OTHER), FAILED) },
+      { status: 'failed', answers: answered(named(BROKER), FAILED, PENDING) },
     ];
     for (const verdict of verdicts) reporter.report({ kind: 'broker-key', verdict });
     const sent = await texts(network, 4);
-    const own = sent.map((text) => text.split('\n').filter((line) => !/^(app|sdk|time): /.test(line)));
-    expect(own).toEqual([
-      ['broker key: resolved with a warning', 'did not answer: three'],
-      ['broker key: resolved with a warning', 'names another key: three'],
-      ['broker key: the sources do not match', 'sources: one, two'],
-      ['broker key: too few sources answered'],
+    const key = (pubkey: string): string => `${pubkey}\n${npubEncode(pubkey)}`;
+    expect(sent.map(withoutFooter)).toEqual([
+      [
+        'Broker key warning: regby Guardian did not answer.',
+        'ReGBY still works for the user, with the key named by regby@regby.org and regby@nostr.box.',
+        '',
+        `regby@regby.org\n${key(BROKER)}`,
+        '',
+        `regby@nostr.box\n${key(BROKER)}`,
+        '',
+        'regby Guardian\ndid not answer, or named no usable key',
+      ].join('\n'),
+      [
+        'Broker key warning: regby@nostr.box named a different key.',
+        'ReGBY still works for the user, with the key named by regby@regby.org and regby Guardian.',
+        '',
+        `regby@regby.org\n${key(BROKER)}`,
+        '',
+        `regby@nostr.box\n${key(OTHER)}`,
+        '',
+        `regby Guardian\n${key(BROKER)}`,
+      ].join('\n'),
+      [
+        'Broker key mismatch: the sources named different keys, and no key has enough of them.',
+        'ReGBY is blocked for the user.',
+        '',
+        `regby@regby.org\n${key(BROKER)}`,
+        '',
+        `regby@nostr.box\n${key(OTHER)}`,
+        '',
+        'regby Guardian\ndid not answer, or named no usable key',
+      ].join('\n'),
+      [
+        'Broker key not verified: too few sources answered.',
+        'ReGBY is blocked for the user until a reload gets enough answers.',
+        '',
+        `regby@regby.org\n${key(BROKER)}`,
+        '',
+        'regby@nostr.box\ndid not answer, or named no usable key',
+        '',
+        'regby Guardian\nhad not answered yet',
+      ].join('\n'),
     ]);
+  });
+
+  it('names both a source that disagreed and one that did not answer', async () => {
+    const network = createMemoryNetwork({ relays: RELAYS });
+    const verdict: BrokerKey = {
+      status: 'resolved',
+      pubkey: BROKER,
+      by: ['one', 'two'],
+      against: ['three'],
+      unanswered: ['four'],
+      answers: [],
+    };
+    reporterOn(network).report({ kind: 'broker-key', verdict });
+    const [text = ''] = await texts(network);
+    expect(text.split('\n')[0]).toBe('Broker key warning: three named a different key; four did not answer.');
   });
 
   it('sends the same thing once, and at most 20 in all', async () => {
@@ -221,16 +287,7 @@ describe('what is reported', () => {
     await settle(100);
     const sent = await texts(network, 20);
     expect(sent).toHaveLength(20);
-    expect(sent.filter((text) => text.startsWith('error: timeout'))).toHaveLength(1);
-  });
-
-  it('sends nothing for a signer without NIP-44', async () => {
-    const network = createMemoryNetwork({ relays: RELAYS });
-    const { signer, signEvent } = watchedSigner(nip04Only());
-    reporterOn(network, { signer }).report(failure('timeout'));
-    await settle();
-    expect(signEvent).not.toHaveBeenCalled();
-    expect(network.relay(DM1).events()).toEqual([]);
+    expect(sent.filter((text) => text.startsWith('Error while redeeming a code: timeout'))).toHaveLength(1);
   });
 });
 
@@ -246,36 +303,20 @@ describe('delivery', () => {
     expect(network.relay(DM2).events()).toEqual([]);
   });
 
-  it('gives up after the retry, having sealed the report once', async () => {
+  it('gives up after the retry', async () => {
     // Memory relays refuse an expiration past 72 h by default, so every try fails.
     const network = createMemoryNetwork();
-    const { signer, signEvent } = watchedSigner();
     const warn = vi.fn();
-    reporterOn(network, { signer, logger: { debug: () => undefined, warn } }).report(failure('timeout'));
+    reporterOn(network, { logger: { debug: () => undefined, warn } }).report(failure('timeout'));
     await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('No relay took the report'));
     const refusals = warn.mock.calls.filter(([message]) => message === 'Relay refused publish');
     expect(refusals).toHaveLength(4);
-    expect(signEvent).toHaveBeenCalledTimes(1);
   });
 
   it('reaches such a relay with an expiry under its cap', async () => {
     const network = createMemoryNetwork();
     reporterOn(network, { expirySeconds: MAX_EXPIRY_SECONDS }).report(failure('timeout'));
     expect(await texts(network)).toHaveLength(1);
-  });
-
-  it('asks a signer that refused no more', async () => {
-    const network = createMemoryNetwork({ relays: RELAYS });
-    const signer = generateLocalSigner();
-    const encrypt = vi.fn(() => Promise.reject(new Error('declined')));
-    const reporter = reporterOn(network, { signer: { ...signer, nip44: { ...signer.nip44, encrypt } } });
-    reporter.report(failure('timeout'));
-    reporter.report(failure('malformed'));
-    await settle();
-    reporter.report(failure('no-relay'));
-    await settle();
-    expect(encrypt).toHaveBeenCalledTimes(1);
-    expect(network.relay(DM1).events()).toEqual([]);
   });
 
   it('stops on close, retry included', async () => {
@@ -290,40 +331,6 @@ describe('delivery', () => {
     reporter.report(failure('timeout'));
     await settle(100);
     expect(network.relay(DM1).events()).toEqual([]);
-  });
-
-  it('asks for no signature, and sends nothing, when closed during the encrypt prompt', async () => {
-    const network = createMemoryNetwork({ relays: RELAYS });
-    const { signer, signEvent } = watchedSigner();
-    const { nip44 } = signer;
-    if (nip44 === null) throw new Error('a local signer has NIP-44');
-    let approve: () => void = () => undefined;
-    const approved = new Promise<void>((resolve) => {
-      approve = resolve;
-    });
-    const encrypt = vi.fn<Cipher['encrypt']>(async (...args) => {
-      await approved;
-      return nip44.encrypt(...args);
-    });
-    const reporter = reporterOn(network, { signer: { ...signer, nip44: { ...nip44, encrypt } } });
-    reporter.report(failure('timeout'));
-    await vi.waitFor(() => expect(encrypt).toHaveBeenCalled());
-    reporter.close();
-    approve();
-    await settle();
-    expect(signEvent).not.toHaveBeenCalled();
-    expect(network.relay(DM1).events()).toEqual([]);
-  });
-
-  it("holds the user's key only while a report needs it", async () => {
-    const network = createMemoryNetwork({ relays: RELAYS });
-    const signer: LocalSigner = generateLocalSigner();
-    const reporter = reporterOn(network, { signer });
-    reporter.report(failure('timeout'));
-    signer.dispose();
-    expect(signer.disposed).toBe(false);
-    expect(await texts(network)).toHaveLength(1);
-    await vi.waitFor(() => expect(signer.disposed).toBe(true));
   });
 
   it('closes every pool it opened', async () => {
@@ -364,7 +371,7 @@ describe('a client with a reporter', () => {
   async function setup(): Promise<{ on: Harness; wired: (signer?: LocalSigner) => Partial<RegbyClientOptions> }> {
     const on = await harness({ network: { relays: RELAYS } });
     current = on;
-    return { on, wired: (signer = generateLocalSigner()) => ({ signer, envelope: 'nip17', reporter: reporterOn(on.network, { signer }) }) };
+    return { on, wired: (signer = generateLocalSigner()) => ({ signer, envelope: 'nip17', reporter: reporterOn(on.network) }) };
   }
 
   it('reports what stopped a call, and rejects with the same error as without one', async () => {
@@ -373,9 +380,9 @@ describe('a client with a reporter', () => {
     const signer = generateLocalSigner();
     await expect(on.client(wired(signer)).request(TEXT)).rejects.toMatchObject({ reason: 'regby_code_busy' });
     const [text = ''] = await texts(on.network);
-    expect(text).toContain('error: regby_code_busy');
-    expect(text).toContain('during: request');
-    expect((await reportsOn(on.network))[0]?.message.pubkey).toBe(signer.pubkey);
+    expect(text.split('\n')[0]).toBe('Error while requesting a code: regby_code_busy');
+    expect(text).not.toContain(signer.pubkey);
+    expect((await reportsOn(on.network))[0]?.message.pubkey).not.toBe(signer.pubkey);
   });
 
   it('gets a report out after the client closed', async () => {
@@ -384,7 +391,7 @@ describe('a client with a reporter', () => {
     const customer = on.client({ ...wired(), timeouts: { requestMs: 100, challengeWaitMs: 50 } });
     await expect(customer.redeem('12345678')).rejects.toMatchObject({ reason: 'timeout' });
     customer.close();
-    expect((await texts(on.network))[0]).toContain('during: redeem');
+    expect((await texts(on.network))[0]).toContain('Error while redeeming a code: timeout');
   });
 
   it('reports nothing for a call cut off by closing the client', async () => {
@@ -428,14 +435,14 @@ describe('a client with a reporter', () => {
     await expect(second.redeem(code)).rejects.toMatchObject({ reason: 'regby_code_already_redeemed' });
     await waitForSnapshot(session, (snapshot) => snapshot.phase === 'conflict');
     const [text = ''] = await texts(on.network);
-    expect(text).toContain('conflict: another customer typed the code too');
-    expect(text).toContain(`request: ${session.requestId}`);
+    expect(text).toContain('Code conflict: another customer typed the same code.');
+    expect(text).toContain(`Request id: ${session.requestId}`);
     for (const secret of [TEXT, code, first.pubkey, second.pubkey]) expect(text).not.toContain(secret);
   });
 
   it.each([
-    ['different', 'text mismatch', () => Promise.resolve('defito://base/0xevil')],
-    ['unreadable', 'text unreadable', () => Promise.reject(new Error('bad padding'))],
+    ['different', 'Text mismatch', () => Promise.resolve('defito://base/0xevil')],
+    ['unreadable', 'Text unreadable', () => Promise.reject(new Error('bad padding'))],
   ])('reports a delivered text that is %s', async (textCheck, words, text) => {
     // The fake broker is honest, so the notice of one that is not is made by hand.
     const network = createMemoryNetwork({ relays: RELAYS });
@@ -459,7 +466,7 @@ describe('a client with a reporter', () => {
     expect(session.getSnapshot().textCheck).toBe(textCheck);
     const [report = ''] = await texts(network);
     expect(report).toContain(words);
-    expect(report).toContain(`request: ${requestId}`);
+    expect(report).toContain(`Request id: ${requestId}`);
     expect(report).not.toContain('0xevil');
   });
 

@@ -14,9 +14,9 @@ import {
 } from '../src/broker-key/index';
 import { resolveBrokerSource } from '../src/broker-key/lookup';
 import { resolveNip05 } from '../src/broker-key/nip05';
-import { newestEvent, npubInAbout, readProfileAbout } from '../src/broker-key/profile';
+import { keyInAbout, newestEvent, readProfileAbout } from '../src/broker-key/profile';
 import { tallyBrokerKey } from '../src/broker-key/tally';
-import type { SourceAnswer } from '../src/broker-key/types';
+import type { LabelledAnswer, SourceAnswer } from '../src/broker-key/types';
 import { RegbyError } from '../src/protocol/errors';
 import { REGBY_BROKER_SOURCES, REGBY_STAGING_BROKER_SOURCES } from '../src/relays/index';
 
@@ -102,15 +102,21 @@ describe('resolveNip05', () => {
   });
 });
 
-describe('npubInAbout', () => {
+describe('keyInAbout', () => {
   const npubA = npubEncode(A);
 
   it('reads the one npub the about names', () => {
-    expect(npubInAbout(JSON.stringify({ name: 'regby Guardian', about: `ReGBY broker: ${npubA}` }))).toBe(A);
+    expect(keyInAbout(JSON.stringify({ name: 'regby Guardian', about: `ReGBY broker: ${npubA}` }))).toBe(A);
   });
 
-  it('counts the same npub written twice once', () => {
-    expect(npubInAbout(JSON.stringify({ about: `${npubA}\n${npubA}` }))).toBe(A);
+  it('reads the one key the about names in hex', () => {
+    expect(keyInAbout(JSON.stringify({ about: A }))).toBe(A);
+    expect(keyInAbout(JSON.stringify({ about: `ReGBY broker: ${A}.` }))).toBe(A);
+  });
+
+  it('counts the same key written twice once, either way', () => {
+    expect(keyInAbout(JSON.stringify({ about: `${npubA}\n${npubA}` }))).toBe(A);
+    expect(keyInAbout(JSON.stringify({ about: `${npubA} ${A}` }))).toBe(A);
   });
 
   it.each([
@@ -120,8 +126,13 @@ describe('npubInAbout', () => {
     ['no about', JSON.stringify({ name: 'regby Guardian' })],
     ['an about that is not text', JSON.stringify({ about: [npubA] })],
     ['content that is not JSON', npubA],
+    ['two keys in hex', JSON.stringify({ about: `${A} ${B}` })],
+    ['an npub and another key in hex', JSON.stringify({ about: `${npubA} ${B}` })],
+    ['a key in hex beside an npub that does not decode', JSON.stringify({ about: `${A} ${npubA.slice(0, -1)}${npubA.endsWith('q') ? 'p' : 'q'}` })],
+    ['hex in capitals', JSON.stringify({ about: A.toUpperCase() })],
+    ['hex inside a longer run', JSON.stringify({ about: `${A}0` })],
   ])('gives nothing for %s', (_case, content) => {
-    expect(npubInAbout(content)).toBeNull();
+    expect(keyInAbout(content)).toBeNull();
   });
 });
 
@@ -192,27 +203,25 @@ describe('tallyBrokerKey', () => {
   const pending: SourceAnswer = { status: 'pending' };
   const failed: SourceAnswer = { status: 'failed' };
   const named = (pubkey: string): SourceAnswer => ({ status: 'named', pubkey });
-  const tally = (...answers: SourceAnswer[]) =>
-    tallyBrokerKey(
-      answers.map((answer, index) => ({ label: ['one', 'two', 'three', 'four'][index] ?? String(index), answer })),
-      2,
-    );
+  const labelled = (answers: SourceAnswer[], labels = ['one', 'two', 'three', 'four']): LabelledAnswer[] =>
+    answers.map((answer, index) => ({ label: labels[index] ?? String(index), answer }));
+  const tally = (...answers: SourceAnswer[]) => tallyBrokerKey(labelled(answers), 2);
 
   describe('2 of 3', () => {
     it('resolves on all three agreeing', () => {
-      expect(tally(named(A), named(A), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'two', 'three'], against: [], unanswered: [] });
+      expect(tally(named(A), named(A), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'two', 'three'], against: [], unanswered: [], answers: labelled([named(A), named(A), named(A)]) });
     });
 
     it('resolves as soon as two agree, the third still out', () => {
-      expect(tally(named(A), pending, named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'three'], against: [], unanswered: [] });
+      expect(tally(named(A), pending, named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'three'], against: [], unanswered: [], answers: labelled([named(A), pending, named(A)]) });
     });
 
     it('resolves over one source naming another key, and names it', () => {
-      expect(tally(named(A), named(B), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'three'], against: ['two'], unanswered: [] });
+      expect(tally(named(A), named(B), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'three'], against: ['two'], unanswered: [], answers: labelled([named(A), named(B), named(A)]) });
     });
 
     it('resolves over one source that failed, and names it', () => {
-      expect(tally(failed, named(A), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['two', 'three'], against: [], unanswered: ['one'] });
+      expect(tally(failed, named(A), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['two', 'three'], against: [], unanswered: ['one'], answers: labelled([failed, named(A), named(A)]) });
     });
 
     it.each([
@@ -225,45 +234,42 @@ describe('tallyBrokerKey', () => {
     });
 
     it('blocks when every source names its own key', () => {
-      expect(tally(named(A), named(B), named(C))).toEqual({ status: 'mismatch', sources: ['one', 'two', 'three'] });
+      expect(tally(named(A), named(B), named(C))).toEqual({ status: 'mismatch', sources: ['one', 'two', 'three'], answers: labelled([named(A), named(B), named(C)]) });
     });
 
     it('blocks when two keys are named and the third failed', () => {
-      expect(tally(named(A), named(B), failed)).toEqual({ status: 'mismatch', sources: ['one', 'two'] });
+      expect(tally(named(A), named(B), failed)).toEqual({ status: 'mismatch', sources: ['one', 'two'], answers: labelled([named(A), named(B), failed]) });
     });
 
     it.each([
       ['all failed', [failed, failed, failed]],
       ['only one answered', [named(A), failed, failed]],
     ])('fails when %s', (_case, answers) => {
-      expect(tally(...answers)).toEqual({ status: 'failed' });
+      expect(tally(...answers)).toEqual({ status: 'failed', answers: labelled(answers) });
     });
   });
 
   describe('2 of 2', () => {
     it('resolves only when both agree', () => {
-      expect(tally(named(A), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'two'], against: [], unanswered: [] });
-      expect(tally(named(A), named(B))).toEqual({ status: 'mismatch', sources: ['one', 'two'] });
-      expect(tally(named(A), failed)).toEqual({ status: 'failed' });
+      expect(tally(named(A), named(A))).toEqual({ status: 'resolved', pubkey: A, by: ['one', 'two'], against: [], unanswered: [], answers: labelled([named(A), named(A)]) });
+      expect(tally(named(A), named(B))).toEqual({ status: 'mismatch', sources: ['one', 'two'], answers: labelled([named(A), named(B)]) });
+      expect(tally(named(A), failed)).toEqual({ status: 'failed', answers: labelled([named(A), failed]) });
     });
   });
 
   describe('3 of 4', () => {
-    const tally3 = (...answers: SourceAnswer[]) =>
-      tallyBrokerKey(
-        answers.map((answer, index) => ({ label: String(index + 1), answer })),
-        3,
-      );
+    const labelled3 = (answers: SourceAnswer[]): LabelledAnswer[] => labelled(answers, ['1', '2', '3', '4']);
+    const tally3 = (...answers: SourceAnswer[]) => tallyBrokerKey(labelled3(answers), 3);
 
     it('fails early, and a late source naming another key turns that into a mismatch', () => {
-      expect(tally3(named(A), failed, failed, pending)).toEqual({ status: 'failed' });
-      expect(tally3(named(A), failed, failed, named(B))).toEqual({ status: 'mismatch', sources: ['1', '4'] });
+      expect(tally3(named(A), failed, failed, pending)).toEqual({ status: 'failed', answers: labelled3([named(A), failed, failed, pending]) });
+      expect(tally3(named(A), failed, failed, named(B))).toEqual({ status: 'mismatch', sources: ['1', '4'], answers: labelled3([named(A), failed, failed, named(B)]) });
     });
   });
 
   describe('2 of 4', () => {
     it('never breaks a tie, nor resolves while a source could still tie', () => {
-      expect(tally(named(A), named(A), named(B), named(B))).toEqual({ status: 'mismatch', sources: ['one', 'two', 'three', 'four'] });
+      expect(tally(named(A), named(A), named(B), named(B))).toEqual({ status: 'mismatch', sources: ['one', 'two', 'three', 'four'], answers: labelled([named(A), named(A), named(B), named(B)]) });
       expect(tally(named(A), named(A), named(B), pending)).toEqual({ status: 'resolving' });
     });
   });
@@ -349,14 +355,25 @@ describe('lookupBrokerKey', () => {
     await answer('regby.org', A);
     expect(lookup.getSnapshot()).toEqual({ status: 'resolving' });
     await answer('npub.cx', A);
-    expect(lookup.getSnapshot()).toEqual({ status: 'resolved', pubkey: A, by: ['regby@regby.org', 'regby@npub.cx'], against: [], unanswered: [] });
+    expect(lookup.getSnapshot()).toEqual({
+      status: 'resolved',
+      pubkey: A,
+      by: ['regby@regby.org', 'regby@npub.cx'],
+      against: [],
+      unanswered: [],
+      answers: [
+        { label: 'regby@regby.org', answer: { status: 'named', pubkey: A } },
+        { label: 'regby@nostr.box', answer: { status: 'pending' } },
+        { label: 'regby@npub.cx', answer: { status: 'named', pubkey: A } },
+      ],
+    });
     expect(listener).toHaveBeenCalledOnce();
   });
 
   it.each([
-    ['disagrees', B, { against: ['regby@npub.cx'], unanswered: [] }],
-    ['fails', null, { against: [], unanswered: ['regby@npub.cx'] }],
-  ] as const)('keeps the key and names a late source that %s', async (_case, late, named) => {
+    ['disagrees', B, { against: ['regby@npub.cx'], unanswered: [] }, { status: 'named', pubkey: B }],
+    ['fails', null, { against: [], unanswered: ['regby@npub.cx'] }, { status: 'failed' }],
+  ] as const)('keeps the key and names a late source that %s', async (_case, late, named, said) => {
     const { fetch, answer } = heldFetch();
     const lookup = lookupBrokerKey(SOURCES, { fetch });
     await answer('regby.org', A);
@@ -364,8 +381,29 @@ describe('lookupBrokerKey', () => {
     const listener = vi.fn();
     lookup.subscribe(listener);
     await answer('npub.cx', late);
-    expect(lookup.getSnapshot()).toEqual({ status: 'resolved', pubkey: A, by: ['regby@regby.org', 'regby@nostr.box'], ...named });
+    expect(lookup.getSnapshot()).toEqual({
+      status: 'resolved',
+      pubkey: A,
+      by: ['regby@regby.org', 'regby@nostr.box'],
+      ...named,
+      answers: [
+        { label: 'regby@regby.org', answer: { status: 'named', pubkey: A } },
+        { label: 'regby@nostr.box', answer: { status: 'named', pubkey: A } },
+        { label: 'regby@npub.cx', answer: said },
+      ],
+    });
     expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it("keeps each snapshot's answers as they were when it was taken", async () => {
+    const { fetch, answer } = heldFetch();
+    const lookup = lookupBrokerKey(SOURCES, { fetch });
+    await answer('regby.org', A);
+    await answer('nostr.box', A);
+    const first = lookup.getSnapshot();
+    await answer('npub.cx', B);
+    expect(lookup.getSnapshot()).not.toBe(first);
+    expect(first.status === 'resolved' ? first.answers[2] : null).toEqual({ label: 'regby@npub.cx', answer: { status: 'pending' } });
   });
 
   it('gives the same snapshot until the verdict changes', async () => {
@@ -444,6 +482,11 @@ describe('resolveBrokerKey', () => {
       by: ['regby@regby.org', 'regby@nostr.box'],
       against: [],
       unanswered: [],
+      answers: [
+        { label: 'regby@regby.org', answer: { status: 'named', pubkey: A } },
+        { label: 'regby@nostr.box', answer: { status: 'named', pubkey: A } },
+        { label: 'regby@hangs.test', answer: { status: 'pending' } },
+      ],
     });
     // Settled, the lookup stops asking.
     expect(hanging.mock.calls[0]?.[1].signal?.aborted).toBe(true);
@@ -454,8 +497,18 @@ describe('resolveBrokerKey', () => {
     expect(await resolveBrokerKey(sources, { fetch: nostrJson({ 'regby@regby.org': A, 'regby@nostr.box': B }) })).toEqual({
       status: 'mismatch',
       sources: ['regby@regby.org', 'regby@nostr.box'],
+      answers: [
+        { label: 'regby@regby.org', answer: { status: 'named', pubkey: A } },
+        { label: 'regby@nostr.box', answer: { status: 'named', pubkey: B } },
+      ],
     });
-    expect(await resolveBrokerKey(sources, { fetch: nostrJson({ 'regby@regby.org': A }) })).toEqual({ status: 'failed' });
+    expect(await resolveBrokerKey(sources, { fetch: nostrJson({ 'regby@regby.org': A }) })).toEqual({
+      status: 'failed',
+      answers: [
+        { label: 'regby@regby.org', answer: { status: 'named', pubkey: A } },
+        { label: 'regby@nostr.box', answer: { status: 'failed' } },
+      ],
+    });
   });
 
   it('rejects, never throws, for sources it would not tally', async () => {

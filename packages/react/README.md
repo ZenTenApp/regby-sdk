@@ -50,13 +50,13 @@ function Regby({ signer, children }: { signer: RegbySigner | null; children: Rea
 of the app. Mount it where it lives as long as the session (the app root), and
 pass `sources` as a module constant.
 
-To tell the broker's operator what goes wrong, create a reporter for the
-signer ([Reports to Guardian](../sdk#reports-to-guardian)), give it to
+To tell the broker's operator what goes wrong, create one reporter for the
+page ([Reports to Guardian](../sdk#reports-to-guardian)), give it to
 `createRegbyClient`, and pass the verdict on, since it comes before there is
 a client:
 
 ```tsx
-const reporter = useMemo(() => (signer === null ? null : createGuardianReporter({ signer, ...options })), [signer]);
+const reporter = useMemo(() => createGuardianReporter(options), []);
 useBrokerKeyReports(reporter, broker);
 ```
 

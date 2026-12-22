@@ -2,7 +2,6 @@
 import type { BrokerKey } from '../broker-key/types';
 import type { RegbyLogger, RegbyPool, TextCheck } from '../client/types';
 import type { RegbyError } from '../protocol/errors';
-import type { RegbySigner } from '../types';
 
 /** What the user was doing when an error stopped it. */
 export type ReportedAction = 'request' | 'redeem' | 'send-follow-up' | 'listen-follow-ups';
@@ -28,7 +27,7 @@ export interface IncidentReporter {
 }
 
 export interface GuardianReporter extends IncidentReporter {
-  /** Take no more reports and drop those not yet on their way, as on sign-out. */
+  /** Take no more reports, drop those not yet on their way, and wipe the reporter's key. */
   close(): void;
 }
 
@@ -38,8 +37,6 @@ export interface ReporterPool extends RegbyPool {
 }
 
 export interface GuardianReporterOptions {
-  /** The user's signer: it seals each report, so Guardian knows whose it is. Without NIP-44 nothing is sent. */
-  signer: RegbySigner;
   /** Who reads the reports, as an npub or 64 lowercase hex. `@regby/sdk/relays` has the public broker's. */
   guardian: string;
   /** DM relays Guardian reads. Each must take gift wraps, and an `expiration` as far out as `expirySeconds`. */

@@ -259,7 +259,7 @@ and `@regby/sdk/broker-key` uses it only once enough of them agree:
 | --- | --- | --- |
 | `regby@regby.org` | NIP-05 | `https://regby.org/.well-known/nostr.json?name=regby` |
 | `regby@nostr.box` | NIP-05 | `https://nostr.box/.well-known/nostr.json?name=regby` |
-| regby Guardian, `npub1jttz…pvu3x` | profile | the one npub in the `about` of its newest kind 0, read from purplepag.es, relay.primal.net and relay.snort.social |
+| regby Guardian, `npub1jttz…pvu3x` | profile | the one key in the `about` of its newest kind 0, as an npub or 64 lowercase hex, read from purplepag.es, relay.primal.net and relay.snort.social |
 
 `REGBY_BROKER_SOURCES` lists these; `REGBY_STAGING_BROKER_SOURCES` lists the
 staging broker's (`regby-staging@…` and its own profile). Any two that agree
@@ -287,6 +287,11 @@ lookup.subscribe(() => render(lookup.getSnapshot()));
 | `mismatch` | sources named different keys and no one key is final | block: never pick one |
 | `failed` | too few sources answered; with a quorum of 3 or more, a late source may still turn it `mismatch` | stop, and let the user retry |
 
+Every verdict but `resolving` also has `answers`: what each source said so
+far, in the order given (`named` with its hex `pubkey`, `failed` or
+`pending`). It is there to show and report what went wrong; the key to use is
+only ever a `resolved` verdict's `pubkey`.
+
 Rules the lookup keeps, and an app should too:
 
 - Ask once per session (a page load, an app start) and hold the key in memory
@@ -299,7 +304,8 @@ Rules the lookup keeps, and an app should too:
 - A NIP-05 answer must be 64 lowercase hex, from the domain itself
   (`redirect: 'error'`; React Native's `fetch` may follow redirects anyway).
 - A profile counts only through its newest kind 0, verified here, never an
-  older one, and only when its `about` names exactly one npub.
+  older one, and only when its `about` names exactly one key: an npub, or 64
+  lowercase hex.
 
 | option | default | |
 | --- | --- | --- |
@@ -495,17 +501,17 @@ are NIP-17 either way, so sending or reading one needs NIP-44.
 ## Reports to Guardian
 
 An app can tell the broker's operator what went wrong in front of a user. Each
-report is a NIP-17 message from the user's own key to the operator's
-"Guardian" profile, so Guardian knows whose it is and no relay can read it.
-Nothing is sent unless the app creates a reporter. An app that does should
-tell its users: a report ties their npub to an error.
+report is a NIP-17 message to the operator's "Guardian" profile, which no
+relay can read, from a throwaway key the reporter makes for itself: the user
+signs nothing and no report names them. Nothing is sent unless the app
+creates a reporter. An app that does should tell its users.
 
 ```ts
 import { createGuardianReporter } from '@regby/sdk/guardian';
 import { REGBY_GUARDIAN, REGBY_REFERENCE_RELAYS } from '@regby/sdk/relays';
 
+// One per page load or app start: it needs no signed-in user.
 const reporter = createGuardianReporter({
-  signer,
   guardian: REGBY_GUARDIAN,
   relays: REGBY_REFERENCE_RELAYS, // must take gift wraps
   clientName: 'my-app',
@@ -519,7 +525,7 @@ const regby = createRegbyClient({ signer, reporter, ...rest });
 // hand. useBrokerKeyReports in @regby/react does this.
 lookup.subscribe(() => reporter.report({ kind: 'broker-key', verdict: lookup.getSnapshot() }));
 
-// On sign-out.
+// When the app is done with it.
 reporter.close();
 ```
 
@@ -527,16 +533,39 @@ reporter.close();
 | --- | --- |
 | reported | `regby_code_busy`, `no-relay`, `not-published`, `timeout`, `malformed`, `signer`; a conflict; a delivered text that differs or does not decrypt; a broker key that is unverified, or has a source that is outvoted or silent |
 | not reported | the user's own input or choice (`invalid-code`, `too-long`, `binary`, `content-policy`, `aborted`, `closed`), and refused codes, which the broker records itself; a call cut off by `close()`; an error of the app's own, such as a listener that throws; `environment`, since such a runtime cannot seal a report |
-| in a report | what failed, during which call, each relay's failure in its own words, shortened and with keys and codes removed, the app and SDK versions, the time, and for a warning about a code its request's id |
-| never in one | the shared text, the code, any secret key, the other person's pubkey |
+| in a report | what happened and whether the user can still use ReGBY; for an error, during which call and each relay's failure in its own words, shortened and with keys and codes removed; for a warning about a code, its request's id; for the broker's key, each source in order with the key it named as hex and npub; then the app, `SDK Version` and the time |
+| never in one | the shared text, the code, any secret key, the user's pubkey, the other person's pubkey |
+
+A broker key warning reads:
+
+```
+Broker key warning: regby@nostr.box named a different key.
+ReGBY still works for the user, with the key named by regby@regby.org and regby Guardian.
+
+regby@regby.org
+8ffc667ecf271b3eeff362a101600b10399e4d606907437edc3453d17d68788f
+npub13l7xvlk0yudnamlnv2sszcqtzqueuntqdyr5xlkux3fazltg0z8svzzdsc
+
+regby@nostr.box
+<the other key, as hex>
+<and as npub>
+
+regby Guardian
+8ffc667ecf271b3eeff362a101600b10399e4d606907437edc3453d17d68788f
+npub13l7xvlk0yudnamlnv2sszcqtzqueuntqdyr5xlkux3fazltg0z8svzzdsc
+
+App: my-app 1.4.0
+SDK Version: 0.1.0
+Time: 2026-12-22T09:30:00.000Z
+```
 
 - `report()` returns at once and never throws, so a report cannot delay or
   change what the user sees.
 - The reporter has its own sockets and outlives the client: closing the
   client does not lose a report on its way.
-- It logs in to the relays under a throwaway key. The user's signer only
-  seals the report: up to two prompts with an extension. Once refused, the
-  reporter asks no more. A signer without NIP-44 sends none.
+- A reporter's reports all come from one throwaway key, made at its first
+  report and wiped on `close()`, so Guardian reads one page load's reports as
+  one conversation. Relay logins use a fresh throwaway key each round.
 - The same report goes out once, and at most 20 per reporter. When no relay
   takes one it is tried once more after `retryMs` (60 s), then dropped.
 - Relays are asked to keep a report for 10 days, less a minute for clock

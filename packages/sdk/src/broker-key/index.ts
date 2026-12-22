@@ -17,6 +17,8 @@ export type {
   BrokerKeyOptions,
   BrokerSource,
   FetchLike,
+  LabelledAnswer,
   ProfilePool,
   SettledBrokerKey,
+  SourceAnswer,
 } from './types';

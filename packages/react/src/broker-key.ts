@@ -42,7 +42,7 @@ export function useBrokerKey(sources: readonly BrokerSource[], options: UseBroke
 /**
  * Tells `reporter` when the broker's key could not be verified, or a source
  * is wrong or silent. The client cannot: there is none until the key is known.
- * A null `reporter`, while signed out, hears of the verdict once there is one.
+ * A null `reporter` sends nothing; one given later still hears the verdict.
  */
 export function useBrokerKeyReports(reporter: IncidentReporter | null, verdict: BrokerKey): void {
   useEffect(() => {
