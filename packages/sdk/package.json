@@ -1,6 +1,6 @@
 {
   "name": "@regby/sdk",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "ReGBY protocol for TypeScript: one-time 8-digit codes over encrypted Nostr DMs, for browsers, React Native and Node",
   "license": "MIT",
   "type": "module",

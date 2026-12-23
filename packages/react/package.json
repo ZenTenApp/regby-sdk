@@ -1,6 +1,6 @@
 {
   "name": "@regby/react",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "React hooks for ReGBY: request and redeem one-time codes with @regby/sdk, on the web and React Native",
   "license": "MIT",
   "type": "module",
