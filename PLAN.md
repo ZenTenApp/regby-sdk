@@ -3,25 +3,25 @@
 A TypeScript library that implements the client side of the ReGBY protocol
 (`../regby-middleware/docs/spec.md`) once, for every runtime: browsers, React,
 React Native (Hermes), other frameworks, and Node. Built from the code that
-already works in `regby-web` and `regby-middleware`, with the lessons
-`zentenpay` paid for.
+already works in `regby-web` and `regby-middleware`, and the lessons the
+apps with their own copy of the protocol learned in production.
 
-## Status (2026-12-07)
+## Status (2026-12-23)
 
-Phases 1 to 5 are implemented locally; nothing is published and no repo
-exists yet. `pnpm check` passes: build, typecheck, lint, 124 tests,
+Phases 1 to 5 are implemented and the repo is on GitHub; nothing is
+published to npm yet. `pnpm check` passes: build, typecheck, lint, tests,
 publint, attw, browser floor.
 
 | phase | done | open |
 | --- | --- | --- |
-| 0. Setup | | npm `@regby` org, `ZenTenApp/regby-sdk` repo |
+| 0. Setup | `ZenTenApp/regby-sdk` repo | npm `@regby` org |
 | 1. Scaffold | pnpm workspace, strict TS, tsup, vitest projects, ESLint (`strictTypeChecked`, platform globals banned in shipped code), changesets config, publint, attw, `.github/workflows/checks.yml` (Node 24; the SDK's tests and the example on Node 22.12, built on 24 since pnpm 11 needs 22.13; peer floor job), `AGENTS.md` | size-limit, verdaccio dry run, CI not yet run on GitHub |
 | 2. Protocol and envelopes | `protocol/*`, `envelope/*`, ported web and middleware tests, size threshold recomputed by test (1027 bytes) | `vectors/*.json`, browser and Hermes runs |
 | 3. Client | `createRegbyClient`, `CodeSession`, relay gate (bounded AUTH, wedge recovery), signers, `ContentPolicy`, abort, logger, shared pool; `@regby/sdk/testing` memory relays and fake broker; full flows in both envelopes | CI against the real middleware e2e harness |
 | 4. Match records and event 6 | match store, record on event 5, forget on conflict, `sendFollowUp` (unforgeable `Redeemed`), `listenFollowUps` with recognition | |
 | 5. React and examples | `@regby/react` (provider, `useRequest`, `useCodeSession`, `useCountdown`, `useRedeem`, `useSendFollowUp`, `useFollowUps`) tested under StrictMode; `examples/node-cli` and `examples/vite-react`, both run end to end in memory, the Vite one in Chrome; `../regby-examples`: vanilla, React, Vue, Svelte, Expo and Node apps on the packed tarballs against a local regby-middleware broker, checked in Chrome, the iOS simulator and the Android emulator (2026-12-08) | a live run against the staging broker |
-| 6. Adoption | | regby-web, regby-middleware, zentenpay |
-| 7. Docs and release | READMEs for root and both packages | typedoc, migration note, first release |
+| 6. Adoption | | regby-web, regby-middleware, apps with their own protocol copy |
+| 7. Docs and release | READMEs for root and both packages, `SECURITY.md`, `TRADEMARKS.md` | typedoc, migration note, first release |
 
 Floors checked for real: nostr-tools 2.23.0 with React 18.3.1 passes
 typecheck and every test. The bundled build showed noble v2 ships ES2022
@@ -54,11 +54,11 @@ Three hand-kept copies of the protocol exist today, already drifted:
 | --- | --- | --- |
 | regby-middleware | `src/protocol.ts`, `src/nip17.ts` | Matches the spec: NIP-04 and NIP-17, conflicts, sender copies. |
 | regby-web | `src/services/regby/{protocol,nip17,client}.ts` | Matches the spec. The best client to start from. |
-| zentenpay (Expo, RN 0.81) | `utils/regby.ts`, `services/nostr-service.ts` | Behind. `unwrapReGBYCode` requires `reply.content` to be eight digits, but the current broker sends the merchant's text there and the code only in the `regby_code` tag, so every code request would read as `REGBY_MALFORMED_REPLY` unless the deployed broker is older. No `regby_conflict`, no NIP-17. |
+| a mobile app (Expo, RN 0.81) | its own protocol module | Behind. It reads the code from the reply's content, but the current broker sends the merchant's text there and the code only in the `regby_code` tag, so every code request would read as malformed unless the deployed broker is older. No `regby_conflict`, no NIP-17. |
 
 The cross-repo "parity tests" (`PARITY_FAILURE_INTENTS` in the middleware,
-`__tests__/protocol-parity.test.ts` in zentenpay) exist only because there
-is no shared code. The SDK replaces them.
+and their twins in the apps) exist only because there is no shared code. The
+SDK replaces them.
 
 ## Repo layout
 
@@ -100,10 +100,10 @@ regby-sdk/
 | `@regby/sdk/relays` | `REGBY_REFERENCE_RELAYS`, `REGBY_BROKER_SOURCES`, `REGBY_GUARDIAN`, and the staging broker's | none |
 | `@regby/sdk/testing` | `createMockRelay`, `createFakeBroker`, fixtures | Node or browser |
 
-The reference relay URLs get their own entry because zentenpay's CI scans the
-shipped bundle for `ws(s)://` hosts (`scripts/bundle-hosts.ts`) and fails on
-any not on its allowlist. A literal URL in the main entry would land in every
-app that imports the SDK; behind a subpath, only apps that import it ship it.
+The reference relay URLs get their own entry because an app may scan its
+shipped bundle for `ws(s)://` hosts in CI and fail on any not on its
+allowlist. A literal URL in the main entry would land in every app that
+imports the SDK; behind a subpath, only apps that import it ship it.
 
 ## Public API
 
@@ -242,8 +242,8 @@ export function useFollowUps(): readonly FollowUp[];
 
 Design rules behind the API:
 
-- **Errors are reasons, not text.** regby-web and zentenpay already word the
-  same failure differently. `REGBY_ERROR_TEXT_EN` is a default, not a
+- **Errors are reasons, not text.** The apps that speak ReGBY today already
+  word the same failure differently. `REGBY_ERROR_TEXT_EN` is a default, not a
   requirement.
 - **The phase lives in the SDK.** regby-web's `codePhase` (conflict outranks
   redeemed, expiry by the broker clock) moves into `CodeSession`, which
@@ -252,8 +252,9 @@ Design rules behind the API:
   `useSyncExternalStore`; Vue, Svelte, Solid and Angular wrap it in a few
   lines, documented, packaged only on demand.
 - **Content stays opaque.** The SDK refuses only what the broker would drop
-  (binary, too long). Anything about the text (DeFiTo grammar, hostile
-  characters) is the app's `ContentPolicy`, run at both ends.
+  (binary, too long). Anything about the text (the grammar of the app's
+  payload, hostile characters) is the app's `ContentPolicy`, run at both
+  ends.
 - **Hooks own what they start.** A session or request started by a hook is
   stopped or aborted on unmount.
 - **Config is passed in.** No `import.meta.env`, no hardcoded broker key.
@@ -288,8 +289,7 @@ In `@regby/sdk` and `@regby/react` source:
   bisection. Other limits are computed once per config and cached. Today's
   first call runs about 12 wraps, slow on Hermes.
 
-NIP-42 auth, from zentenpay's measured outage (`utils/relay-auth.ts`,
-`__tests__/relay-auth-wedge.test.ts`):
+NIP-42 auth, from an outage measured in a mobile app in production:
 
 - A relay re-challenges on its own schedule, often after the operation that
   supplied the key returned. `AbstractRelay.auth` swallows a signer rejection
@@ -298,8 +298,7 @@ NIP-42 auth, from zentenpay's measured outage (`utils/relay-auth.ts`,
   only after every holder released (`retain()` for in-flight publishes). The
   client never disposes a signer it did not create.
 - With a caller's `pool`, `close()` unsubscribes and leaves sockets open.
-- Publishes report the true accepted count (no stop on first accept), as
-  zentenpay's ReGBY request does today.
+- Publishes report the true accepted count (no stop on first accept).
 
 Packaging:
 
@@ -322,19 +321,19 @@ Port by reading each source file in full, not from summaries.
 | SDK module | taken from |
 | --- | --- |
 | `protocol/intents` | middleware `protocol.ts` (`INBOUND_INTENTS`, `REPLY_INTENT`, `FAILURE_INTENT`, `CONTENT_DELIVERED_INTENT`, `CONFLICT_INTENT`) and web `protocol.ts` (`FAILURE_INTENTS` per request) |
-| `protocol/code` | web `normalizeRegbyCode`, plus zentenpay's hidden-character refusal before stripping (`\s` matches U+FEFF) |
+| `protocol/code` | web `normalizeRegbyCode`, plus the mobile app's hidden-character refusal before stripping (`\s` matches U+FEFF) |
 | `protocol/limits` | `fitsRelays`, `assertRequestable`, `BINARY_RE` (same in web and middleware) |
 | `protocol/expiry` | web `clampStart`, `codeExpiresAt` |
 | `protocol/display` | web `displayableContent` |
 | `envelope/nip17` | web `nip17.ts` (async signer, `buildCopy`) merged with middleware `nip17.ts` (sync key, `openSealed`, `giftWrapWithCopy`). Keeps real `created_at` on seal and wrap, the seal-signer check, one `p` only, `expiration` repeated on the message. |
 | `envelope/nip04` | web `kind4Request`, `openKind4` (empty `""` never encrypted) |
 | `client` | web `client.ts`: subscribe before publish, `WRAP_LOOKBACK_SECONDS`, opened-wrap cache, sender copy after the reply settles, notice reading with text check |
-| `client/relay-auth` | web `#readyRelays` and `#authenticate` (challenge poll), zentenpay `nip42Signer` (retain and dispose) |
+| `client/relay-auth` | web `#readyRelays` and `#authenticate` (challenge poll), the mobile app's `nip42Signer` (retain and dispose) |
 | `signers` | web `signer.ts` (`localSigner`, `extensionSigner` re-verifying every signature) |
 | `match` | spec only, "After the match"; no implementation exists yet |
 | `testing` | middleware `e2e/mock-relay.ts`, `e2e/client.ts` |
 
-Out of scope: SSH and NIP-06 identity, the meltify subaccount, the key
+Out of scope: SSH and NIP-06 identity, app-specific subaccounts, the key
 worker. They are app identity, not ReGBY. A separate package can come later
 if more apps need them.
 
@@ -361,7 +360,7 @@ if more apps need them.
    syntax, `es-check` against the browser list for built-ins), so a syntax
    bump anywhere fails CI instead of an app.
 5. **Auth wedge**: a test that a late challenge after `dispose` still signs,
-   modelled on zentenpay's.
+   modelled on the outage in [Runtime rules](#runtime-rules).
 6. **Packaging**: `publint`, `arethetypeswrong`, type tests with
    `expect-type`.
 
@@ -422,19 +421,20 @@ In this order, each its own pull request in its own repo:
 2. **regby-middleware**: import the pure entry for intents, tags, limits and
    NIP-17 (sync key path); delete `PARITY_FAILURE_INTENTS`. Broker store and
    server stay where they are.
-3. **zentenpay**: the DeFiTo gates (`sanitizeRedeemedUri`,
-   `assertMintableInvoice`) become its `ContentPolicy`; the round trip in
-   `nostr-service.ts` becomes the SDK client with its shared pool and
-   `nip42Signer`. This fixes the code read from content and adds NIP-17 and
-   the conflict warning. Its kind 4 payment receipt listener is a separate
-   decision: event 6 is NIP-17 by spec.
+3. **Apps with their own protocol copy**: their checks on the text (the
+   payload grammar, what they agree to request) become a `ContentPolicy`;
+   their relay round trip becomes the SDK client with the app's shared pool
+   and signer. This fixes a code read from content and adds NIP-17 and the
+   conflict warning. A follow-up listener on kind 4 is a separate decision:
+   event 6 is NIP-17 by spec.
 
-- Exit: all three on the SDK, parity tests deleted.
+- Exit: every consumer on the SDK, parity tests deleted.
 
 ### 7. Docs and release
 
 - README per package, API reference (typedoc), framework adapter recipes,
-  RN setup page (polyfill, Metro), migration note for zentenpay.
+  RN setup page (polyfill, Metro), migration note for apps with their own
+  protocol copy.
 - First release is 1.0.0, for production use (decided 2026-12-23), though
   the spec is still marked `draft`.
 
@@ -460,8 +460,9 @@ In this order, each its own pull request in its own repo:
 - **NIP-17 opens every wrap to the user.** With a NIP-07 extension that is a
   decrypt prompt each. Keep the opened-wrap cache and the delayed sender
   copy.
-- **zentenpay is the largest migration** (envelope, tag, conflict UI, shared
-  pool). Check first whether production code requests are broken today.
+- **An app on an older protocol copy is the largest migration** (envelope,
+  tag, conflict UI, shared pool). Check first whether its production code
+  requests are broken today.
 - **Floors move with the dependencies.** A `nostr-tools` or noble release
   can raise the syntax level or the Node floor. The floor tests and
   `es-check` catch it before release.

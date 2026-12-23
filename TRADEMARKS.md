@@ -5,7 +5,7 @@ which gives no right to use the ReGBY or ZenTen names, logos or branding.
 
 ## The marks
 
-These are trademarks of ZenTen:
+These are trademarks of ZenTenApp:
 
 - the name **ReGBY™**
 - the ReGBY logo and logomark (the four-colour mark)
@@ -29,7 +29,7 @@ These are trademarks of ZenTen:
   "ReGBY" or "the official ReGBY broker".
 - Using the ReGBY logo, or anything that looks like it, in your own product or
   marketing.
-- Anything that suggests ZenTen made, sponsors or endorses your project.
+- Anything that suggests ZenTenApp made, sponsors or endorses your project.
 
 If you fork and change this project, give your version its own name and remove
 the ReGBY logo. Keep the copyright notice in LICENSE: the MIT License requires it.
@@ -41,4 +41,4 @@ https://github.com/ZenTenApp.
 
 ---
 
-ReGBY™ and ZenTen™ are trademarks of ZenTen.
+ReGBY™ and ZenTen™ are trademarks of ZenTenApp.

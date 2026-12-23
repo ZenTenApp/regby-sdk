@@ -6,6 +6,12 @@ text on the way. Everything travels as encrypted Nostr DMs: NIP-17 gift
 wraps by default, or NIP-04 with `envelope: 'nip04'`
 ([Envelopes](packages/sdk/README.md#envelopes)).
 
+ReGBY is an open protocol, defined by its [spec](https://github.com/ZenTenApp/regby-middleware/blob/main/docs/spec.md), not by any one
+app. Any app can use it to pair its users, and anyone can run a broker that
+speaks it; the client takes the broker's key from the app
+([The broker's key](packages/sdk/README.md#the-brokers-key)). This SDK
+implements the client side and the broker's parsing.
+
 | package | |
 | --- | --- |
 | [`@regby/sdk`](packages/sdk) | protocol, client, broker key lookup, signers, match store, testing kit |
@@ -34,7 +40,7 @@ pnpm --filter example-node-cli start
 pnpm --filter example-vite-react dev
 ```
 
-The protocol is specified in regby-middleware `docs/spec.md`. Design and
+A protocol change lands in the [spec](https://github.com/ZenTenApp/regby-middleware/blob/main/docs/spec.md) first. Design and
 decisions: [PLAN.md](PLAN.md).
 
 ## Security
@@ -45,5 +51,5 @@ Report a vulnerability privately, not in a public issue: see
 ## License
 
 The code is released under the [MIT License](LICENSE).
-The ReGBY™ name and logo are trademarks of ZenTen and are not covered by the MIT License.
+The ReGBY™ name and logo are trademarks of ZenTenApp and are not covered by the MIT License.
 See [TRADEMARKS.md](TRADEMARKS.md).

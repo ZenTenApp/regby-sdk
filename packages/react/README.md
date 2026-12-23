@@ -172,5 +172,5 @@ Report a vulnerability privately, not in a public issue: see
 ## License
 
 The code is released under the [MIT License](LICENSE).
-The ReGBY™ name and logo are trademarks of ZenTen and are not covered by the MIT License.
+The ReGBY™ name and logo are trademarks of ZenTenApp and are not covered by the MIT License.
 See [TRADEMARKS.md](https://github.com/ZenTenApp/regby-sdk/blob/main/TRADEMARKS.md).
