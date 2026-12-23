@@ -37,6 +37,7 @@ import { systemClock, unixSeconds } from '../protocol/time';
 import type { ChatMessage, Cipher, RegbySigner } from '../types';
 import { TimeoutError, deferred, failingAs, throwIfAborted, withTimeout } from './async';
 import { DEFAULT_TIMEOUTS, SILENT_LOGGER } from './defaults';
+import { callListener } from './listeners';
 import type { BrokerMessage } from './messages';
 import { CodeSessionImpl } from './code-session';
 import { RelayGate } from './relays';
@@ -47,6 +48,7 @@ import type {
   FollowUp,
   FollowUpOptions,
   CodeSession,
+  PoolCloseReason,
   PoolSubscription,
   Redeemed,
   RegbyClient,
@@ -59,14 +61,25 @@ import type {
 import { assertClientName, assertRelayUrls, hexPubkey } from './validate';
 
 /**
- * How far before a NIP-17 request's stamp to read wraps from. A wrap shows
- * neither author nor `e`, so replies are found by recipient and time, and the
- * broker stamps them by its own clock, at most about a minute off this one.
+ * How far before this device's clock to read wraps from. A wrap shows neither
+ * author nor `e`, so replies and follow-ups are found by recipient and time,
+ * stamped by their sender's clock. A device clock running fast moves the
+ * window past them, so the window covers as far ahead as relays let a clock
+ * run: they commonly refuse events stamped over 15 minutes in the future.
  */
-const WRAP_LOOKBACK_SECONDS = 120;
+const WRAP_LOOKBACK_SECONDS = 15 * 60;
 
 /** Opened wraps kept per client: each NIP-17 subscription reads every wrap to this key. */
 const OPENED_WRAPS_MAX = 256;
+
+/** Event ids remembered per subscription, so one that several relays or a resubscription bring is handled once. */
+const SEEN_IDS_MAX = 1024;
+
+/** The longest wait before reopening a relay subscription: `resubscribeMs` doubles up to here. */
+const RESUBSCRIBE_MAX_MS = 30_000;
+
+/** A relay subscription that lived this long held: its reopening starts the backoff over and reads on from its opening. */
+const RESUBSCRIBE_STABLE_MS = 60_000;
 
 /** Only `redeem()` puts objects here, so a follow-up cannot be pointed at another merchant. */
 const issuedRedeems = new WeakSet<Redeemed>();
@@ -104,16 +117,31 @@ interface SentRequest {
 /** The cache key of a wrap opened expecting `sender`, or anyone when null. */
 const openedKey = (wrapId: string, sender: string | null): string => `${wrapId}:${sender ?? '*'}`;
 
+/** The first relay's reason in a pool's `onclose`, for the log. */
+function closeReason(reasons: readonly PoolCloseReason[]): string {
+  const first = reasons[0];
+  if (first === undefined) return '';
+  return typeof first === 'string' ? first : first.reason;
+}
+
+/** Drop the oldest keys past `max`: a Set or a Map iterates in insertion order. */
+function trimOldest(keys: Set<string> | Map<string, unknown>, max: number): void {
+  for (const key of keys.keys()) {
+    if (keys.size <= max) return;
+    keys.delete(key);
+  }
+}
+
+/**
+ * The one runtime gap the SDK can still report. A missing `TextDecoder`
+ * never gets this far: nostr-tools builds one as it loads, so the import
+ * itself throws, and the setup docs say to load the polyfill first.
+ */
 function assertEnvironment(): void {
-  const scope = globalThis as { crypto?: { getRandomValues?: unknown }; TextEncoder?: unknown; TextDecoder?: unknown };
+  const scope = globalThis as { crypto?: { getRandomValues?: unknown } };
   if (typeof scope.crypto?.getRandomValues !== 'function') {
     throw new RegbyError('environment', {
       message: 'crypto.getRandomValues is missing. On React Native, import react-native-get-random-values first.',
-    });
-  }
-  if (typeof scope.TextEncoder !== 'function' || typeof scope.TextDecoder !== 'function') {
-    throw new RegbyError('environment', {
-      message: 'TextEncoder or TextDecoder is missing. On bare React Native, add a UTF-8 TextDecoder polyfill.',
     });
   }
 }
@@ -156,7 +184,10 @@ class Client implements RegbyClient {
   private readonly clock: () => number;
   private readonly release: () => void;
   private readonly onauth: AuthSigner;
-  private readonly subscriptions = new Set<PoolSubscription>();
+  /** Every open `subscribe`, by its closer. */
+  private readonly subscriptions = new Set<() => void>();
+  /** Aborted by `close()`: every call still waiting rejects with `closed`. */
+  private readonly closing = new AbortController();
   /** Live code sessions: their timers would otherwise outlive the client. */
   private readonly sessions = new Set<CodeSession>();
   /** Opened wraps by id and expected sealer, so no wrap is decrypted twice: each decrypt may be an extension prompt. */
@@ -174,7 +205,8 @@ class Client implements RegbyClient {
     this.clientName = options.clientName;
     this.envelope = options.envelope ?? 'nip17';
     if (options.pool === undefined) {
-      const own = new SimplePool();
+      // Ping, so a socket that died without a close (sleep, a network change) is noticed and resubscribed.
+      const own = new SimplePool({ enablePing: true });
       this.ownPool = own;
       this.pool = own;
     } else {
@@ -222,6 +254,7 @@ class Client implements RegbyClient {
     });
     try {
       const reply = await request.reply;
+      this.assertOpen();
       if (reply.failure !== null) throw new RegbyError(reply.failure);
       // The code travels only in its tag; the content is our own text echoed.
       const code = readCodeTag(reply.tags);
@@ -281,14 +314,16 @@ class Client implements RegbyClient {
     const nip44 = this.signer.nip44;
     if (nip44 === null) throw new RegbyError('signer', { message: 'A follow-up is NIP-17 and needs a NIP-44 signer' });
     throwIfAborted(options.signal);
-    const { urls, failures: unready } = await this.readyRelays();
-    throwIfAborted(options.signal);
+    const { urls, failures: unready } = await this.interruptible(this.readyRelays(), options.signal);
     const createdAt = unixSeconds(this.clock());
-    const { wrap, buildCopy } = await failingAs('signer', () =>
-      wrapMessage(this.signer, nip44, redeemed.from, { created_at: createdAt, tags, content }, this.wrapTags(createdAt)),
+    const { wrap, buildCopy } = await this.interruptible(
+      failingAs('signer', () =>
+        wrapMessage(this.signer, nip44, redeemed.from, { created_at: createdAt, tags, content }, this.wrapTags(createdAt)),
+      ),
+      options.signal,
     );
     if (utf8Length(JSON.stringify(wrap)) > this.limits.maxEventBytes) throw new RegbyError('too-long');
-    const published = await this.gate.publish(urls, wrap);
+    const published = await this.interruptible(this.gate.publish(urls, wrap), options.signal);
     if (published.accepted === 0) throw new RegbyError('not-published', { relayFailures: [...unready, ...published.failures] });
     void this.publishCopy(urls, buildCopy);
   }
@@ -315,13 +350,16 @@ class Client implements RegbyClient {
       const code = readCodeTag(message.tags);
       if (code === undefined || !isCode(code) || readIntent(message.tags) !== undefined) return;
       const match = this.matches === null ? null : await this.matches.recognize(message);
-      if (!cancelled) listener({ message, code, match });
+      if (!cancelled) callListener(() => listener({ message, code, match }));
     };
-    this.readyRelays().then(({ urls }) => {
-      if (cancelled) return;
-      closeSub = this.subscribe(urls, { kinds: [GIFT_WRAP_KIND], '#p': [this.pubkey], since }, (wrap) => {
+    // A relay down now is tried again, as a dropped one is: an inbox opened offline comes alive with the network.
+    this.gate.ready(this.relays).then(({ ready, failures }) => {
+      if (cancelled || this.closed) return;
+      if (ready.length === 0) fail(new RegbyError('no-relay', { relayFailures: failures }));
+      const filter = { kinds: [GIFT_WRAP_KIND], '#p': [this.pubkey], since };
+      closeSub = this.subscribe(ready, filter, (wrap) => {
         deliver(wrap).catch(fail);
-      });
+      }, failures.map((failure) => failure.relay));
     }, fail);
     return () => {
       cancelled = true;
@@ -332,9 +370,9 @@ class Client implements RegbyClient {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.closing.abort();
     for (const session of [...this.sessions]) session.stop();
-    for (const sub of this.subscriptions) sub.close();
-    this.subscriptions.clear();
+    for (const unsubscribe of [...this.subscriptions]) unsubscribe();
     this.ownPool?.destroy();
     this.release();
   }
@@ -372,14 +410,15 @@ class Client implements RegbyClient {
     this.assertOpen();
     throwIfAborted(signal);
     const cipher = this.envelopeCipher();
-    const { urls, failures: unready } = await this.readyRelays();
-    throwIfAborted(signal);
+    const { urls, failures: unready } = await this.interruptible(this.readyRelays(), signal);
     const createdAt = unixSeconds(this.clock());
     const tags = [['p', this.brokerPubkey], [INTENT_TAG, intent], ...extraTags, nonceTag()];
-    const outgoing =
+    const outgoing = await this.interruptible(
       this.envelope === 'nip17'
-        ? await this.wrapRequest(cipher, createdAt, tags, plaintext)
-        : await this.kind4Request(cipher, createdAt, tags, plaintext);
+        ? this.wrapRequest(cipher, createdAt, tags, plaintext)
+        : this.kind4Request(cipher, createdAt, tags, plaintext),
+      signal,
+    );
 
     const replied = deferred<Reply>();
     let answered = false;
@@ -405,10 +444,7 @@ class Client implements RegbyClient {
       );
     };
 
-    const seen = new Set<string>();
     const close = this.subscribe(urls, outgoing.filter, (event) => {
-      if (seen.has(event.id)) return;
-      seen.add(event.id);
       outgoing.read(event).then(
         (message) => {
           if (message !== null) onMessage(message);
@@ -417,23 +453,22 @@ class Client implements RegbyClient {
       );
     });
 
-    const onAbort = (): void => replied.reject(new RegbyError('aborted', { cause: signal?.reason }));
-    signal?.addEventListener('abort', onAbort, { once: true });
-    const reply = withTimeout(replied.promise, this.timeouts.requestMs)
-      .catch((err: unknown) => {
-        throw err instanceof TimeoutError ? new RegbyError('timeout') : err;
-      })
-      .finally(() => signal?.removeEventListener('abort', onAbort));
+    const reply = withTimeout(this.interruptible(replied.promise, signal), this.timeouts.requestMs).catch((err: unknown) => {
+      throw err instanceof TimeoutError ? new RegbyError('timeout') : err;
+    });
     // The broker can answer before the publish settles: observe the reply now,
     // or an early refusal is an unhandled rejection.
     reply.catch(() => undefined);
-
-    const { accepted, failures } = await this.gate.publish(urls, outgoing.event);
-    this.logger.debug('Request published', { intent, envelope: this.envelope, relays: urls.length, accepted });
-    if (accepted === 0) {
+    /** The request never went out: settle the reply too, so its timer and listeners go with it. */
+    const abandon = (err: unknown): never => {
+      replied.reject(err);
       close();
-      throw new RegbyError('not-published', { relayFailures: [...unready, ...failures] });
-    }
+      throw err;
+    };
+
+    const { accepted, failures } = await this.interruptible(this.gate.publish(urls, outgoing.event), signal).catch(abandon);
+    this.logger.debug('Request published', { intent, envelope: this.envelope, relays: urls.length, accepted });
+    if (accepted === 0) abandon(new RegbyError('not-published', { relayFailures: [...unready, ...failures] }));
     // Only for a request that went out, and only once its reply settles, so an
     // extension's prompts for the copy hold back neither request nor answer.
     const { buildCopy } = outgoing;
@@ -506,10 +541,7 @@ class Client implements RegbyClient {
 
   private remember(key: string, opened: Promise<ChatMessage | null>): void {
     this.openedWraps.set(key, opened);
-    if (this.openedWraps.size <= OPENED_WRAPS_MAX) return;
-    // Oldest out first: a Map iterates in insertion order.
-    const oldest = this.openedWraps.keys().next();
-    if (oldest.done !== true) this.openedWraps.delete(oldest.value);
+    trimOldest(this.openedWraps, OPENED_WRAPS_MAX);
   }
 
   /** Publish a sender copy. Only the user's other clients read it, so a failure costs the copy alone. */
@@ -521,15 +553,99 @@ class Client implements RegbyClient {
     await this.gate.publish(urls, copy);
   }
 
-  private subscribe(urls: string[], filter: Filter, onevent: (event: NostrEvent) => void): () => void {
-    const sub = this.pool.subscribeMany(urls, filter, { onevent, onauth: this.onauth });
-    this.subscriptions.add(sub);
+  /**
+   * Hold `filter` open on every relay in `urls`, and on each in `waiting` once
+   * it can be readied, until the returned function runs. Each relay has a
+   * subscription of its own: nostr-tools ends one for good when its socket
+   * drops and says so only through `onclose`, so that relay is readied again
+   * (AUTH first, or the DM relays show nothing) and resubscribed. Each event
+   * reaches `onevent` once, whichever relay or resubscription brings it, and
+   * none after the close.
+   */
+  private subscribe(
+    urls: readonly string[],
+    filter: Filter,
+    onevent: (event: NostrEvent) => void,
+    waiting: readonly string[] = [],
+  ): () => void {
     let open = true;
-    return () => {
+    const seen = new Set<string>();
+    const deliver = (event: NostrEvent): void => {
+      if (!open || seen.has(event.id)) return;
+      seen.add(event.id);
+      trimOldest(seen, SEEN_IDS_MAX);
+      onevent(event);
+    };
+    const holds = [
+      ...urls.map((url) => this.holdOpen(url, filter, deliver, true)),
+      ...waiting.map((url) => this.holdOpen(url, filter, deliver, false)),
+    ];
+    const close = (): void => {
       if (!open) return;
       open = false;
-      this.subscriptions.delete(sub);
-      sub.close();
+      this.subscriptions.delete(close);
+      for (const release of holds) release();
+    };
+    this.subscriptions.add(close);
+    return close;
+  }
+
+  /**
+   * One relay's part of `subscribe`. A close nobody asked for reopens it after
+   * a backoff. The caller's own timeout, not this, decides how long a call
+   * waits.
+   */
+  private holdOpen(url: string, initial: Filter, onevent: (event: NostrEvent) => void, readyNow: boolean): () => void {
+    let released = false;
+    let filter = initial;
+    let sub: PoolSubscription | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let failures = 0;
+
+    const subscribe = (): void => {
+      const openedAt = this.clock();
+      sub = this.pool.subscribeMany([url], filter, {
+        onevent,
+        onauth: this.onauth,
+        onclose: (reasons) => {
+          if (released) return;
+          sub = null;
+          const held = this.clock() - openedAt >= RESUBSCRIBE_STABLE_MS;
+          failures = held ? 0 : failures + 1;
+          // One that held had read everything up to its opening, so read
+          // again from there: the drop itself may be noticed hours late, on
+          // waking from sleep, and what came since carries its sender's clock.
+          if (held && filter.since !== undefined) {
+            filter = { ...filter, since: Math.max(filter.since, unixSeconds(openedAt) - WRAP_LOOKBACK_SECONDS) };
+          }
+          this.logger.warn('Relay subscription closed, opening it again', { relay: url, reason: closeReason(reasons) });
+          retry();
+        },
+      });
+    };
+    const retry = (): void => {
+      const wait = Math.min(this.timeouts.resubscribeMs * 2 ** failures, RESUBSCRIBE_MAX_MS);
+      timer = setTimeout(() => {
+        timer = null;
+        void this.gate.ready([url]).then(({ ready }) => {
+          if (released) return;
+          if (ready.length > 0) {
+            subscribe();
+            return;
+          }
+          failures += 1;
+          retry();
+        });
+      }, wait);
+    };
+
+    if (readyNow) subscribe();
+    else retry();
+    return () => {
+      released = true;
+      if (timer !== null) clearTimeout(timer);
+      sub?.close();
+      sub = null;
     };
   }
 
@@ -566,6 +682,27 @@ class Client implements RegbyClient {
 
   private assertOpen(): void {
     if (this.closed) throw new RegbyError('closed');
+  }
+
+  /**
+   * `step`, or a rejection as soon as the call is aborted or the client
+   * closes. Connecting, AUTH and an extension's prompt can each take many
+   * seconds; the step runs on, but the call no longer waits for it, so a call
+   * aborted before its publish sends nothing and a closed client starts
+   * nothing new.
+   */
+  private interruptible<T>(step: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+    const stopped = deferred<never>();
+    const onAbort = (): void => stopped.reject(new RegbyError('aborted', { cause: signal?.reason }));
+    const onClose = (): void => stopped.reject(new RegbyError('closed'));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    this.closing.signal.addEventListener('abort', onClose, { once: true });
+    if (signal?.aborted === true) onAbort();
+    if (this.closed) onClose();
+    return Promise.race([step, stopped.promise]).finally(() => {
+      signal?.removeEventListener('abort', onAbort);
+      this.closing.signal.removeEventListener('abort', onClose);
+    });
   }
 }
 

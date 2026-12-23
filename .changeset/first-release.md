@@ -1,0 +1,6 @@
+---
+'@regby/sdk': major
+'@regby/react': major
+---
+
+First release: the ReGBY protocol for browsers, React Native and Node. Requests travel as NIP-17 gift wraps by default, or as NIP-04 DMs with `envelope: 'nip04'`. The broker's key is found from its published sources by quorum, match records tell a customer's follow-ups from a stranger's, reports to Guardian are opt-in, and `@regby/sdk/testing` runs the whole exchange in memory. `@regby/react` wraps it all in hooks.

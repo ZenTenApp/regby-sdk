@@ -15,7 +15,7 @@
     "check:syntax": "node scripts/check-syntax.mjs",
     "check": "pnpm build && pnpm typecheck && pnpm lint && pnpm test && pnpm check:package && pnpm check:syntax",
     "changeset": "changeset",
-    "release": "pnpm build && changeset publish"
+    "release": "pnpm check && changeset publish"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",

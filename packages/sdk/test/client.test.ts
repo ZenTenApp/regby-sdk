@@ -6,7 +6,9 @@ import { DEFAULT_MAX_TEXT_JSON_BYTES, relayTags, wrapMessage } from '../src/inde
 import { formatCode, generateLocalSigner, type Redeemed } from '../src/client/index';
 import { createMatchStore } from '../src/match/store';
 import type { FollowUp } from '../src/client/types';
-import { harness, nip04Only, nip44Only, settle, waitForSnapshot, type Harness } from './helpers';
+import { MAX_EXPIRY_SECONDS } from '../src/protocol/constants';
+import { MEMORY_RELAY_OPTIONS } from '../src/testing/index';
+import { harness, heldSigner, nip04Only, nip44Only, settle, uncaughtDuring, waitForSnapshot, type Harness } from './helpers';
 
 let current: Harness | null = null;
 async function setup(...args: Parameters<typeof harness>): Promise<Harness> {
@@ -318,6 +320,22 @@ describe('failures', () => {
     await expect(customer.redeem(session.getSnapshot().code)).resolves.toMatchObject({ content: TEXT });
   });
 
+  it("rebuilds a shared pool's socket whose AUTH never settled, so the next call reaches that relay again", async () => {
+    const { client, network } = await setup();
+    const customerSigner = generateLocalSigner();
+    const dm1 = network.relay('wss://dm1.regby.test');
+    const fromCustomer = (): boolean => dm1.events().some((event) => event.pubkey === customerSigner.pubkey);
+    dm1.wedgeAuthFor(customerSigner.pubkey);
+    const merchant = client();
+    // NIP-04, so the customer's own requests can be told apart on the relay.
+    const customer = client({ signer: customerSigner, envelope: 'nip04', timeouts: { authMs: 150 } });
+    await customer.redeem((await merchant.request(TEXT)).getSnapshot().code);
+    expect(fromCustomer()).toBe(false);
+    dm1.wedgeAuthFor(null);
+    await customer.redeem((await merchant.request(TEXT)).getSnapshot().code);
+    expect(fromCustomer()).toBe(true);
+  });
+
   it('works with relays that never send a challenge', async () => {
     const { client } = await setup({ network: { relays: [{ url: 'wss://open.regby.test', requireAuth: false }] } });
     const session = await client().request(TEXT);
@@ -417,5 +435,196 @@ describe('lifecycle', () => {
     const session = await other.request(TEXT);
     expect(session.getSnapshot().code).toMatch(/^\d{8}$/);
     expect(broker.codes()).toHaveLength(1);
+  });
+});
+
+describe('abort and close', () => {
+  it.each([
+    ['NIP-17', 'nip17', 13],
+    ['NIP-04', 'nip04', 4],
+  ] as const)('publishes nothing once aborted during the signature (%s)', async (_, envelope, kind) => {
+    const { client, network, broker } = await setup();
+    const held = heldSigner([kind]);
+    const controller = new AbortController();
+    const pending = client({ signer: held.signer, envelope }).request(TEXT, { signal: controller.signal });
+    await held.asked;
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ reason: 'aborted' });
+    // The extension's answer comes late: nothing may go out on it.
+    held.release();
+    await settle(100);
+    expect(stored(network)).toEqual([]);
+    expect(broker.codes()).toEqual([]);
+  });
+
+  it('publishes nothing once closed during the signature, and says closed', async () => {
+    const { client, network, broker } = await setup();
+    const held = heldSigner([13]);
+    const merchant = client({ signer: held.signer });
+    const pending = merchant.request(TEXT);
+    await held.asked;
+    merchant.close();
+    await expect(pending).rejects.toMatchObject({ reason: 'closed' });
+    held.release();
+    await settle(100);
+    expect(stored(network)).toEqual([]);
+    expect(broker.codes()).toEqual([]);
+  });
+
+  it('stops a follow-up aborted during the signature', async () => {
+    const { client, network } = await setup();
+    const merchant = client();
+    const held = heldSigner([13]);
+    const customer = client({ signer: held.signer, envelope: 'nip04' });
+    const session = await merchant.request(TEXT);
+    const redeemed = await customer.redeem(session.getSnapshot().code);
+    // Past the broker's notice to the merchant, so only the follow-up could add an event.
+    await waitForSnapshot(session, (s) => s.phase === 'redeemed');
+    await settle();
+    const before = stored(network).length;
+    const controller = new AbortController();
+    const pending = customer.sendFollowUp(redeemed, 'hello', { signal: controller.signal });
+    await held.asked;
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ reason: 'aborted' });
+    held.release();
+    await settle(100);
+    expect(stored(network)).toHaveLength(before);
+  });
+
+  it('rejects a call still waiting for the broker with closed, not a timeout', async () => {
+    const { client, broker } = await setup();
+    broker.stop();
+    const merchant = client({ timeouts: { requestMs: 60_000 } });
+    const pending = merchant.request(TEXT);
+    await settle(100);
+    merchant.close();
+    await expect(pending).rejects.toMatchObject({ reason: 'closed' });
+  });
+
+  it('leaves no timer running when nothing was published', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { client } = await setup({ network: { relays: [{ url: 'wss://tiny.regby.test', maxEventBytes: 600 }] } });
+    await expect(client().request(TEXT)).rejects.toMatchObject({ reason: 'not-published' });
+    // A reply timer left behind would hold a Node process open for requestMs.
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('dropped sockets', () => {
+  it.each(['nip17', 'nip04'] as const)('still sees the redeem when the merchant drops off mid-code (%s)', async (envelope) => {
+    const { client, network } = await setup();
+    const pool = network.pool();
+    const merchant = client({ pool, envelope, timeouts: { resubscribeMs: 100 } });
+    const session = await merchant.request(TEXT);
+    pool.disconnect();
+    // The redeem lands while the merchant is away; reopening reads it back.
+    await client({ envelope }).redeem(session.getSnapshot().code);
+    await waitForSnapshot(session, (s) => s.phase === 'redeemed');
+  });
+
+  it('keeps a follow-up inbox open across a dropped socket, each follow-up once', async () => {
+    const { client, network } = await setup();
+    const pool = network.pool();
+    const merchant = client({ pool, timeouts: { resubscribeMs: 20 } });
+    const customer = client();
+    const received: string[] = [];
+    merchant.listenFollowUps((followUp) => received.push(followUp.message.content));
+    const redeemed = await customer.redeem((await merchant.request(TEXT)).getSnapshot().code);
+    pool.disconnect();
+    await customer.sendFollowUp(redeemed, 'after the drop');
+    await vi.waitFor(() => expect(received).toEqual(['after the drop']));
+    pool.disconnect();
+    await settle(200);
+    expect(received).toEqual(['after the drop']);
+  });
+
+  it('reads back a follow-up sent while the merchant slept, however long ago the drop is noticed', async () => {
+    const { client, network } = await setup();
+    const pool = network.pool();
+    let slept = 0;
+    const merchant = client({ pool, clock: () => Date.now() + slept, timeouts: { resubscribeMs: 300 } });
+    const customer = client();
+    const received: string[] = [];
+    merchant.listenFollowUps((followUp) => received.push(followUp.message.content));
+    const redeemed = await customer.redeem((await merchant.request(TEXT)).getSnapshot().code);
+    // It wakes half an hour on and only then notices the socket went; the follow-up came early in the sleep.
+    slept = 30 * 60_000;
+    pool.disconnect();
+    await customer.sendFollowUp(redeemed, 'while asleep');
+    await vi.waitFor(() => expect(received).toEqual(['while asleep']), { timeout: 3_000 });
+  });
+
+  it('opens an inbox started offline once the relays come back', async () => {
+    const { client, network } = await setup();
+    const merchant = client({ timeouts: { resubscribeMs: 20 } });
+    const customer = client();
+    const redeemed = await customer.redeem((await merchant.request(TEXT)).getSnapshot().code);
+    for (const url of network.relays) network.relay(url).setDown(true);
+    const onError = vi.fn();
+    const received: string[] = [];
+    merchant.listenFollowUps((followUp) => received.push(followUp.message.content), { onError });
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledWith(expect.objectContaining({ reason: 'no-relay' })));
+    for (const url of network.relays) network.relay(url).setDown(false);
+    await customer.sendFollowUp(redeemed, 'back online');
+    await vi.waitFor(() => expect(received).toEqual(['back online']), { timeout: 3_000 });
+  });
+
+  it('stops reopening once closed', async () => {
+    const { client, network } = await setup();
+    const pool = network.pool();
+    const merchant = client({ pool, timeouts: { resubscribeMs: 20 } });
+    merchant.listenFollowUps(() => undefined);
+    await merchant.request(TEXT);
+    const subscribeMany = vi.spyOn(pool, 'subscribeMany');
+    pool.disconnect();
+    merchant.close();
+    await settle(200);
+    expect(subscribeMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('clock skew', () => {
+  // The memory relays judge `expiration` by their own clock. A fast device's
+  // still keeps the spec, which counts from `created_at`, so let them take it.
+  const lenient = { relays: MEMORY_RELAY_OPTIONS.map((relay) => ({ ...relay, maxExpirySeconds: MAX_EXPIRY_SECONDS + 3_600 })) };
+  const fast = (): number => Date.now() + 10 * 60_000;
+
+  it.each(['nip17', 'nip04'] as const)('pairs between devices whose clocks run ten minutes fast (%s)', async (envelope) => {
+    const { client } = await setup({ network: lenient });
+    const session = await client({ envelope, clock: fast }).request(TEXT);
+    expect(session.getSnapshot().phase).toBe('live');
+    await expect(client({ envelope, clock: fast }).redeem(session.getSnapshot().code)).resolves.toMatchObject({ content: TEXT });
+    await waitForSnapshot(session, (s) => s.phase === 'redeemed');
+  });
+
+  it('hears follow-ups on a merchant whose clock runs ten minutes fast', async () => {
+    const { client } = await setup({ network: lenient });
+    const merchant = client({ clock: fast });
+    const customer = client();
+    const received: string[] = [];
+    merchant.listenFollowUps((followUp) => received.push(followUp.message.content));
+    const redeemed = await customer.redeem((await merchant.request(TEXT)).getSnapshot().code);
+    await customer.sendFollowUp(redeemed, 'hello');
+    await vi.waitFor(() => expect(received).toEqual(['hello']));
+  });
+});
+
+describe('app listeners', () => {
+  it('keeps telling every session listener when one throws, and raises its error', async () => {
+    const { client } = await setup();
+    const session = await client().request(TEXT);
+    const after = vi.fn();
+    const raised = await uncaughtDuring(async () => {
+      session.subscribe(() => {
+        throw new Error('a bug in the app');
+      });
+      session.subscribe(after);
+      await client().redeem(session.getSnapshot().code);
+      await waitForSnapshot(session, (s) => s.phase === 'redeemed');
+    });
+    expect(after).toHaveBeenCalled();
+    expect(raised).not.toHaveLength(0);
+    for (const err of raised) expect(err).toHaveProperty('message', 'a bug in the app');
   });
 });

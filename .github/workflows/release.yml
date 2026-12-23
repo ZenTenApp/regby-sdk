@@ -1,0 +1,42 @@
+name: release
+
+# Publishes every package whose package.json version is not on npm yet. No npm
+# token exists: npm trusted publishing accepts GitHub's OIDC token for this
+# workflow, and pnpm attaches provenance. The `npm` environment holds the job
+# until a maintainer approves it, so a release still needs a human.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: publish to npm
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: write # push the release tags
+      id-token: write # OIDC token for trusted publishing and provenance
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      # No registry-url: setup-node would write a placeholder token to .npmrc,
+      # and pnpm 11 needs none to exchange the OIDC token itself.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # changeset publish tags each release with an annotated tag.
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      # pnpm check, then changeset publish
+      - run: pnpm release
+      - run: git push origin --tags

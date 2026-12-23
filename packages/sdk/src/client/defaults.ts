@@ -8,6 +8,7 @@ export const DEFAULT_TIMEOUTS: Readonly<RegbyTimeouts> = {
   challengeWaitMs: 1_000,
   publishMs: 10_000,
   noticeGraceMs: 30_000,
+  resubscribeMs: 1_000,
 };
 
 export const SILENT_LOGGER: RegbyLogger = { debug: () => undefined, warn: () => undefined };

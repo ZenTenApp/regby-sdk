@@ -5,7 +5,7 @@ code. One side (the merchant) shows the code, the other (the customer) types
 it, and from then on each knows the other's Nostr key. A short text can travel
 with the code and arrive the moment it is redeemed. Everything goes over
 encrypted Nostr DMs: NIP-17 gift wraps by default, NIP-04 when the app asks
-for it ([Envelopes](#envelopes)). Runs in browsers, React Native and Node. React hooks are in [`@regby/react`](../react).
+for it ([Envelopes](#envelopes)). Runs in browsers, React Native and Node. React hooks are in [`@regby/react`](https://github.com/ZenTenApp/regby-sdk/tree/main/packages/react).
 
 ```sh
 npm install @regby/sdk nostr-tools
@@ -105,7 +105,7 @@ try {
 
 ### React
 
-[`@regby/react`](../react) wraps the client in hooks, for React DOM and React
+[`@regby/react`](https://github.com/ZenTenApp/regby-sdk/tree/main/packages/react) wraps the client in hooks, for React DOM and React
 Native alike:
 
 ```tsx
@@ -126,8 +126,10 @@ function Pair() {
 
 ### React Native
 
-Metro needs no config from React Native 0.79 (Expo SDK 53). Load a
-`crypto.getRandomValues` polyfill in the entry file, before anything else:
+Metro needs no config from React Native 0.79 (Expo SDK 53). Install a
+`crypto.getRandomValues` polyfill (`npx expo install react-native-get-random-values`,
+or `npm install` it on bare React Native) and load it in the entry file,
+before anything else:
 
 ```ts
 // index.ts
@@ -139,12 +141,14 @@ import App from './App';
 registerRootComponent(App);
 ```
 
-Hermes has `TextEncoder` but no `TextDecoder`. Expo provides one; on bare
-React Native add a UTF-8 `TextDecoder` polyfill right after the line above.
-Without either, `createRegbyClient` throws `RegbyError('environment')` with a
-hint. Keep the key in the platform keystore (Keychain, `expo-secure-store`)
+Hermes has `TextEncoder` but no `TextDecoder`, and nostr-tools builds one as
+it loads, so without one the first import of `@regby/sdk` throws a
+`ReferenceError`. Expo SDK 52 and later provide it; on bare React Native load
+a UTF-8 `TextDecoder` polyfill right after the line above, before anything
+that imports the SDK. A missing `getRandomValues` makes `createRegbyClient`
+throw `RegbyError('environment')` with a hint. Keep the key in the platform keystore (Keychain, `expo-secure-store`)
 and hand `localSigner(key)` to the client. From there the
-[`@regby/react` hooks](../react#react-native) work as on the web.
+[`@regby/react` hooks](https://github.com/ZenTenApp/regby-sdk/tree/main/packages/react#react-native) work as on the web.
 
 ### Vue, Svelte and others
 
@@ -339,7 +343,7 @@ Create one per signed-in identity and `close()` it on sign-out.
 | `relays` | `string[]` | required | URLs of the DM relays the broker reads, each taking the envelope in use; `REGBY_REFERENCE_RELAYS` is the reference set (its dm1 refuses gift wraps until its config is fixed) |
 | `clientName` | `string` | required | this app's `client` tag; the DM relays refuse writes without one |
 | `envelope` | `'nip04' \| 'nip17'` | `'nip17'` | how requests travel: NIP-17 gift wraps that hide who talks to the broker, or kind 4 DMs; see [Envelopes](#envelopes) |
-| `pool` | `RegbyPool` | a pool of its own | the app's nostr-tools `SimplePool`, to share sockets; the client then never closes it |
+| `pool` | `RegbyPool` | a pool of its own, with ping | the app's nostr-tools `SimplePool`, to share sockets. `close()` leaves it open; the client only drops a relay's socket whose AUTH never settled, which nostr-tools leaves wedged for every caller. Create it with `enablePing: true` so a dead socket is noticed |
 | `contentPolicy` | `ContentPolicy` | none | `{ check(text) }`, throw to refuse; runs before a request and after a redeem |
 | `matches` | `MatchStore` | none | remembers who redeemed which code, so follow-ups can be recognised |
 | `reporter` | `IncidentReporter` | none | told of every call ReGBY failed and every warning about a code; see [Reports to Guardian](#reports-to-guardian) |
@@ -358,6 +362,7 @@ Create one per signed-in identity and `close()` it on sign-out.
 | `challengeWaitMs` | 1 s | wait for a relay's AUTH challenge before treating it as open |
 | `publishMs` | 10 s | one relay's answer to a publish |
 | `noticeGraceMs` | 30 s | keep listening for notices this long past the code's expiry |
+| `resubscribeMs` | 1 s | first wait before a relay subscription that ended unasked is opened again; doubles on each failure, up to 30 s |
 
 ### `RegbyClient`
 
@@ -369,8 +374,16 @@ Every method that sends takes `{ signal }` for cancellation.
 | `request(text?)` | `Promise<CodeSession>` | merchant: sends event 1, resolves once the broker answers with a code; with `text`, the customer gets it on redeem |
 | `redeem(input)` | `Promise<Redeemed>` | customer: takes the code as typed (spaces and line breaks go, hidden characters are refused) or as a number (padded to eight digits, so 1234567 is 01234567), sends event 3, resolves with the text. Pass typed input as the string: as a number, a digit left out reads as a leading zero |
 | `sendFollowUp(redeemed, text)` | `Promise<void>` | customer: a direct message to that redeem's merchant (event 6); NIP-17 only, so the signer needs NIP-44 |
-| `listenFollowUps(listener, { since, onError })` | `() => void` | merchant: calls `listener` with each `FollowUp`; `since` defaults to two minutes ago; returns the unsubscribe |
-| `close()` | `void` | closes subscriptions, stops every session, releases the signer and closes the client's own pool |
+| `listenFollowUps(listener, { since, onError })` | `() => void` | merchant: calls `listener` with each `FollowUp`; `since`, in unix seconds, defaults to 15 minutes ago, so a device clock running fast still hears what arrives; returns the unsubscribe |
+| `close()` | `void` | closes subscriptions, stops every session, rejects calls still waiting with `closed`, releases the signer and closes the client's own pool |
+
+Subscriptions outlive a dropped socket. When a relay's socket drops (sleep, a
+network change, a relay restart) or the relay closes the subscription, the
+client logs in to it again and resubscribes after `resubscribeMs`, and reads
+back what arrived meanwhile; each event still reaches the app once. An inbox
+opened while every relay is down reports `no-relay` to `onError`, then opens
+once a relay is back. An aborted call stops at once, even mid-prompt, and
+publishes nothing after.
 
 ### `CodeSession`
 
@@ -430,7 +443,11 @@ What `listenFollowUps()` calls its listener with.
 
 ### Errors
 
-Every failure is a `RegbyError` with a `reason`:
+A call that fails rejects with a `RegbyError` that has a `reason`. Wiring
+mistakes throw a `TypeError` at once instead, and are never reported: bad
+`createRegbyClient` options, a `Redeemed` that `redeem()` did not return, bad
+broker key sources. An error the app's own listener throws is raised on its
+own task, as a DOM event listener's is, and the other listeners still run.
 
 | reason | when |
 | --- | --- |
@@ -461,12 +478,34 @@ The largest reply (event 5 in a gift wrap) must fit the relays' 4096 bytes,
 which leaves about 1025 ASCII characters for the text. `checkRequestable(text)`
 and `fitsRelays(text)` tell before sending; `request()` refuses with `too-long`.
 
+## Match records
+
+`createMatchStore()` remembers who redeemed which code, so a follow-up from
+that customer can be told from a stranger's. It keeps records in memory by
+default, so after a restart every sender reads as a stranger (`match: null`).
+To keep them, give it storage:
+
+```ts
+import { createMatchStore, keyValueMatchStorage } from '@regby/sdk/match';
+
+// localStorage, React Native AsyncStorage, or MMKV behind getItem/setItem
+const matches = createMatchStore({ storage: keyValueMatchStorage(localStorage) });
+```
+
+Records go after `maxAgeSeconds` (7 days) and past `maxCount` (500, newest
+kept); `list()` gives the live ones, newest first. Each holds the merchant's
+text as plain JSON, so keep it where the app keeps its other private data.
+
 ## Signers
 
 A `RegbySigner` is `{ pubkey, signEvent, nip04, nip44 }` where either cipher
 may be null. `localSigner(key)` copies the key, so the caller can wipe its
 buffer at once; the client retains it until `close()`, so a relay's late AUTH
-challenge still gets a signature after the app disposed its own handle.
+challenge still gets a signature after the app disposed its own handle. Call
+the local signer's `dispose()` at sign-out: the key is zeroed once the client
+has closed too, and stays in memory until then. `nip07Signer()` rejects with
+`signer` while the extension has not injected `window.nostr` yet, so call it
+from a user action rather than at page load.
 
 ## Envelopes
 
@@ -594,14 +633,34 @@ const regby = createRegbyClient({
 });
 ```
 
-The memory relays behave like the reference DM relays where it matters (AUTH
-before reads, DMs only to their parties, a size cap, `client` tag, one relay
-refusing gift wraps). They also refuse an `expiration` past the spec's 72 hours,
-to catch an app that breaks it; raise `maxExpirySeconds` to test reports to
-Guardian. The fake broker follows the spec's state machine: retries, conflicts
-and their notices, expired, locked, busy. Use `broker.setBusy(true)`,
-`network.relay(url).setDown(true)` and `wedgeAuthFor(pubkey)` to test failure
-paths.
+The memory relays behave like the reference DM relays where it matters: AUTH
+before reads, DMs only to their parties, a size cap and the `client` tag. They
+also refuse an `expiration` past the spec's 72 hours, to catch an app that
+breaks it. By default both take gift wraps. The fake broker follows the spec's
+state machine: retries, conflicts and their notices, expired, locked, busy.
+To test failure paths:
+
+```ts
+const network = createMemoryNetwork({
+  relays: [
+    { url: 'wss://dm1.test', acceptsGiftWraps: false }, // refuses gift wraps, as dm1 does
+    { url: 'wss://dm2.test', maxExpirySeconds: 10 * 24 * 60 * 60 }, // takes reports to Guardian
+  ],
+});
+const pool = network.pool(); // hand it to the client as `pool`
+
+broker.setBusy(true); // every request answered busy
+network.relay('wss://dm2.test').setDown(true); // connections refused
+network.relay('wss://dm2.test').wedgeAuthFor(signer.pubkey); // AUTH from that key never settles
+pool.disconnect(); // this pool's sockets drop, as on sleep or a network change
+
+const reporter = createGuardianReporter({
+  guardian: guardianPubkey,
+  relays: ['wss://dm2.test'],
+  clientName: 'my-app-test',
+  createPool: () => network.pool(), // reports go over the memory relays too
+});
+```
 
 ## Runtime floors
 
@@ -614,6 +673,19 @@ paths.
 | nostr-tools | 2.23.0 |
 
 ESM only. On Node, `require()` of ESM works from 22.12.
+
+## Versioning
+
+Semantic versioning. A wire change bumps `PROTOCOL_REVISION`, the spec
+revision this release speaks, and the minor version; a breaking API change or
+a raised runtime floor is a major. Node 22 reaches end of life on 2027-04-30,
+and the first major after that moves the Node floor to 24. What changed in
+each release: [CHANGELOG](https://github.com/ZenTenApp/regby-sdk/blob/main/packages/sdk/CHANGELOG.md).
+
+## Security
+
+Report a vulnerability privately, not in a public issue: see
+[SECURITY.md](https://github.com/ZenTenApp/regby-sdk/blob/main/SECURITY.md).
 
 ## License
 

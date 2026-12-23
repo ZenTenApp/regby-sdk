@@ -33,6 +33,13 @@ export interface MemoryRelayOptions {
 }
 
 export interface MemoryPool extends RegbyPool {
+  /**
+   * Drop this pool's sockets to `urls`, or to every relay, as sleep or a
+   * network change does: each subscription on them closes with a reason, as
+   * nostr-tools reports it, and AUTH is gone, so the next call connects and
+   * AUTHs afresh.
+   */
+  disconnect(urls?: readonly string[]): void;
   destroy(): void;
 }
 
@@ -77,6 +84,8 @@ const pending = (): Promise<string> => new Promise<string>(() => undefined);
 interface Subscription {
   filter: Filter;
   onevent: (event: NostrEvent) => void;
+  /** This relay's part of the subscription ended, for `reason`. */
+  onclose: (reason: string) => void;
   /** Who the reader was when it subscribed: the relays judge a REQ by the AUTH it was sent under. */
   reader: string | null;
   seen: Set<string>;
@@ -248,14 +257,17 @@ export function createMemoryNetwork(options: MemoryNetworkOptions = {}): MemoryN
       return relay;
     };
 
-    const forget = (url: string): void => {
+    /** The socket to `url` is gone: its AUTH, and every subscription on it, for `reason`. */
+    const forget = (url: string, reason: string): void => {
       state.authed.delete(url);
       state.connectedAt.delete(url);
       state.wedged.delete(url);
       const relay = relays.get(url);
       if (relay === undefined) return;
       for (const sub of [...state.subs]) {
-        if (relay.subs.delete(sub)) state.subs.delete(sub);
+        if (!relay.subs.delete(sub)) continue;
+        state.subs.delete(sub);
+        sub.onclose(reason);
       }
     };
 
@@ -270,16 +282,26 @@ export function createMemoryNetwork(options: MemoryNetworkOptions = {}): MemoryN
       subscribeMany: (urls, filter, params: PoolSubscribeParams): PoolSubscription => {
         const subs: { relay: MemoryRelay; sub: Subscription }[] = [];
         const seen = new Set<string>();
+        // As nostr-tools: `onclose` once every relay's part has closed, with each one's reason.
+        const reasons: { url: string; reason: string }[] = [];
+        const closed = (url: string, reason: string): void => {
+          reasons.push({ url, reason });
+          // Async, as over a socket.
+          if (reasons.length === urls.length) void Promise.resolve().then(() => params.onclose?.(reasons));
+        };
         for (const url of urls) {
           let relay: MemoryRelay;
           try {
             relay = connect(url);
-          } catch {
+          } catch (err) {
+            // nostr-tools passes a failed connection's message, not "Error: ...".
+            closed(url, err instanceof Error ? err.message : String(err));
             continue;
           }
           const sub: Subscription = {
             filter,
             onevent: (event) => params.onevent?.(event),
+            onclose: (reason) => closed(url, reason),
             reader: state.authed.get(url) ?? null,
             // One set across the subscription's relays: the pool drops an id it already gave.
             seen,
@@ -293,8 +315,9 @@ export function createMemoryNetwork(options: MemoryNetworkOptions = {}): MemoryN
         return {
           close: () => {
             for (const { relay, sub } of subs) {
-              relay.subs.delete(sub);
+              if (!relay.subs.delete(sub)) continue;
               state.subs.delete(sub);
+              sub.onclose('closed by caller');
             }
           },
         };
@@ -319,12 +342,16 @@ export function createMemoryNetwork(options: MemoryNetworkOptions = {}): MemoryN
         }),
 
       close: (urls) => {
-        for (const url of urls) forget(url);
+        for (const url of urls) forget(url, 'relay connection closed by us');
+      },
+
+      disconnect: (urls = [...relays.keys()]) => {
+        for (const url of urls) forget(url, 'relay connection closed');
       },
 
       destroy: () => {
         state.closed = true;
-        for (const url of relays.keys()) forget(url);
+        for (const url of relays.keys()) forget(url, 'relay connection closed by us');
       },
     };
   };

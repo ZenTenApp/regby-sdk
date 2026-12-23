@@ -38,6 +38,12 @@ export interface RegbyTimeouts {
   publishMs: number;
   /** Keep listening for a merchant's notices this long past the code's expiry. Default 30 s. */
   noticeGraceMs: number;
+  /**
+   * First wait before a relay subscription that ended unasked (its socket
+   * dropped, or the relay closed it) is opened again; it doubles on each
+   * failure, up to 30 s. Default 1 s.
+   */
+  resubscribeMs: number;
 }
 
 export type LogFields = Readonly<Record<string, string | number | boolean | null>>;
@@ -54,9 +60,14 @@ export interface PoolRelay {
   auth(sign: AuthSigner): Promise<string>;
 }
 
+/** Why one relay closed a subscription: nostr-tools gives a string in older releases, `{ url, reason }` in newer ones. */
+export type PoolCloseReason = string | { url: string; reason: string };
+
 export interface PoolSubscribeParams {
   onevent?: (event: NostrEvent) => void;
   onauth?: AuthSigner;
+  /** Every relay of the subscription has closed it, a dropped socket included; one reason per relay. */
+  onclose?: (reasons: readonly PoolCloseReason[]) => void;
 }
 
 export interface PoolSubscription {
@@ -65,7 +76,10 @@ export interface PoolSubscription {
 
 /**
  * The part of nostr-tools' `SimplePool` the client uses. Pass the app's own
- * pool to share its sockets; the client then never closes them on `close()`.
+ * pool to share its sockets: `close()` leaves them open. The client only drops
+ * a relay's socket whose AUTH never settled, since nostr-tools leaves it
+ * wedged for every caller. Create the pool with `enablePing: true`, as the
+ * client does its own, so a socket that died silently is noticed.
  */
 export interface RegbyPool {
   ensureRelay(url: string, params?: { connectionTimeout?: number }): Promise<PoolRelay>;
@@ -182,7 +196,7 @@ export interface RequestOptions {
 }
 
 export interface FollowUpOptions {
-  /** Read wraps from this unix second. Default: two minutes ago. */
+  /** Read wraps from this unix second. Default: 15 minutes ago, so a device clock running fast still hears what arrives. */
   since?: number;
   onError?: (error: RegbyError) => void;
 }

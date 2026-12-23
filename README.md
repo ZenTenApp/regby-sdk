@@ -37,6 +37,11 @@ pnpm --filter example-vite-react dev
 The protocol is specified in regby-middleware `docs/spec.md`. Design and
 decisions: [PLAN.md](PLAN.md).
 
+## Security
+
+Report a vulnerability privately, not in a public issue: see
+[SECURITY.md](SECURITY.md).
+
 ## License
 
 The code is released under the [MIT License](LICENSE).

@@ -19,6 +19,7 @@ import { tallyBrokerKey } from '../src/broker-key/tally';
 import type { LabelledAnswer, SourceAnswer } from '../src/broker-key/types';
 import { RegbyError } from '../src/protocol/errors';
 import { REGBY_BROKER_SOURCES, REGBY_STAGING_BROKER_SOURCES } from '../src/relays/index';
+import { uncaughtDuring } from './helpers';
 
 const A = 'aa'.repeat(32);
 const B = 'bb'.repeat(32);
@@ -368,6 +369,21 @@ describe('lookupBrokerKey', () => {
       ],
     });
     expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it('keeps telling every listener when one throws, and raises its error', async () => {
+    const after = vi.fn();
+    const raised = await uncaughtDuring(async () => {
+      const lookup = lookupBrokerKey(SOURCES, { fetch: nostrJson({ 'regby@regby.org': A, 'regby@nostr.box': A }) });
+      lookup.subscribe(() => {
+        throw new Error('a bug in the app');
+      });
+      lookup.subscribe(after);
+      await vi.waitFor(() => expect(lookup.getSnapshot().status).toBe('resolved'));
+    });
+    expect(after).toHaveBeenCalled();
+    expect(raised).not.toHaveLength(0);
+    for (const err of raised) expect(err).toHaveProperty('message', 'a bug in the app');
   });
 
   it.each([

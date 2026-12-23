@@ -9,6 +9,7 @@ import type { CodeWarning, IncidentReporter } from '../guardian/types';
 import type { MatchStore } from '../match/store';
 import { CONFLICT_INTENT, DELIVERED_INTENT, TO_TAG } from '../protocol/intents';
 import { codeTagMismatch, readIntent, readPubkeyTag } from '../protocol/tags';
+import { notifyAll } from './listeners';
 import type { BrokerMessage } from './messages';
 import type { CodePhase, CodeSession, CodeSnapshot, RegbyLogger, TextCheck } from './types';
 
@@ -137,7 +138,7 @@ export class CodeSessionImpl implements CodeSession {
   private emit(): void {
     if (this.stopped) return;
     this.snapshot = this.build();
-    for (const listener of [...this.listeners]) listener();
+    notifyAll(this.listeners);
   }
 
   /** One record per code, and never for a voided exchange. */

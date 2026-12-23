@@ -24,7 +24,7 @@ import {
 import { fitsRelays } from '../src/protocol/limits';
 import { createMemoryNetwork, type MemoryNetwork, type MemoryRelayOptions } from '../src/testing/index';
 import { version } from '../package.json';
-import { harness, settle, waitForSnapshot, type Harness } from './helpers';
+import { harness, settle, uncaughtDuring, waitForSnapshot, type Harness } from './helpers';
 
 const TEN_DAYS = 10 * 24 * 60 * 60;
 const DM1 = 'wss://dm1.regby.test';
@@ -415,14 +415,18 @@ describe('a client with a reporter', () => {
     const listener = vi.fn(() => {
       throw new Error('a bug in the app');
     });
-    merchant.listenFollowUps(listener, { onError });
-    const session = await merchant.request(TEXT);
-    const redeemed = await customer.redeem(session.getSnapshot().code);
-    // A copy is not what redeem() gave: the SDK refuses it with a TypeError.
-    await expect(customer.sendFollowUp({ ...redeemed }, 'hello')).rejects.toBeInstanceOf(TypeError);
-    await customer.sendFollowUp(redeemed, 'hello');
-    await vi.waitFor(() => expect(onError).toHaveBeenCalled());
-    expect(listener).toHaveBeenCalled();
+    // The listener's own error is the app's to see, raised as a DOM listener's is: not a ReGBY failure in onError.
+    const raised = await uncaughtDuring(async () => {
+      merchant.listenFollowUps(listener, { onError });
+      const session = await merchant.request(TEXT);
+      const redeemed = await customer.redeem(session.getSnapshot().code);
+      // A copy is not what redeem() gave: the SDK refuses it with a TypeError.
+      await expect(customer.sendFollowUp({ ...redeemed }, 'hello')).rejects.toBeInstanceOf(TypeError);
+      await customer.sendFollowUp(redeemed, 'hello');
+      await vi.waitFor(() => expect(listener).toHaveBeenCalled());
+    });
+    expect(raised).toEqual([expect.objectContaining({ message: 'a bug in the app' })]);
+    expect(onError).not.toHaveBeenCalled();
     expect(report).not.toHaveBeenCalled();
   });
 

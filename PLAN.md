@@ -435,7 +435,8 @@ In this order, each its own pull request in its own repo:
 
 - README per package, API reference (typedoc), framework adapter recipes,
   RN setup page (polyfill, Metro), migration note for zentenpay.
-- Release 0.x while the spec is `draft`; 1.0 when it is not.
+- First release is 1.0.0, for production use (decided 2026-12-23), though
+  the spec is still marked `draft`.
 
 ## Versioning
 

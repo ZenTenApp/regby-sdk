@@ -5,6 +5,7 @@
  * disagree with no key final give `mismatch`, too few answers give `failed`.
  */
 import { deferred, throwIfAborted } from '../client/async';
+import { notifyAll } from '../client/listeners';
 import { RegbyError } from '../protocol/errors';
 import { resolveNip05 } from './nip05';
 import { readProfileAbout } from './profile';
@@ -93,7 +94,7 @@ export function lookupBrokerKey(sources: readonly BrokerSource[], options: Broke
       const next = tallyBrokerKey(answers, quorum);
       if (sameVerdict(next, snapshot)) return;
       snapshot = next;
-      for (const listener of [...listeners]) listener();
+      notifyAll(listeners);
     }),
   );
   // Every answer is in: nothing is left to stop, so let go of the caller's signal.
