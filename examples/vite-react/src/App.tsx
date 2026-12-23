@@ -22,7 +22,7 @@ function useClient(network: Network, matches: MatchStore | null): RegbyClient | 
     const created = createRegbyClient({
       signer: generateLocalSigner(),
       clientName: 'regby-sdk-vite-demo',
-      envelope: 'nip04', // the default; 'nip17' hides who talks to the broker
+      envelope: 'nip17', // the default, hides who talks to the broker; 'nip04' for a signer without NIP-44
       ...network.connect(),
       ...(matches === null ? {} : { matches }),
     });

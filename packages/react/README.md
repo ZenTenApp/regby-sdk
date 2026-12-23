@@ -31,7 +31,7 @@ function Regby({ signer, children }: { signer: RegbySigner | null; children: Rea
       broker: { pubkey: brokerPubkey },
       relays: REGBY_REFERENCE_RELAYS,
       clientName: 'my-app',
-      envelope: 'nip04', // the default; 'nip17' hides who talks to the broker
+      envelope: 'nip17', // the default, hides who talks to the broker; 'nip04' for a signer without NIP-44
     });
     setClient(regby);
     return () => {
@@ -161,4 +161,6 @@ The action hooks share these fields:
 
 ## License
 
-MIT
+The code is released under the [MIT License](LICENSE).
+The ReGBY™ name and logo are trademarks of ZenTen and are not covered by the MIT License.
+See [TRADEMARKS.md](https://github.com/ZenTenApp/regby-sdk/blob/main/TRADEMARKS.md).

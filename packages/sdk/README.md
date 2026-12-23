@@ -4,8 +4,8 @@ The ReGBY protocol for TypeScript: pair two people with a one-time 8-digit
 code. One side (the merchant) shows the code, the other (the customer) types
 it, and from then on each knows the other's Nostr key. A short text can travel
 with the code and arrive the moment it is redeemed. Everything goes over
-encrypted Nostr DMs: NIP-04 by default, NIP-17 gift wraps when the app asks
-for them ([Envelopes](#envelopes)). Runs in browsers, React Native and Node. React hooks are in [`@regby/react`](../react).
+encrypted Nostr DMs: NIP-17 gift wraps by default, NIP-04 when the app asks
+for it ([Envelopes](#envelopes)). Runs in browsers, React Native and Node. React hooks are in [`@regby/react`](../react).
 
 ```sh
 npm install @regby/sdk nostr-tools
@@ -27,7 +27,7 @@ const regby = createRegbyClient({
   broker: { pubkey: broker.pubkey },
   relays: REGBY_REFERENCE_RELAYS,
   clientName: 'my-app', // the DM relays refuse writes without a client tag
-  envelope: 'nip04', // the default; 'nip17' hides who talks to the broker, see Envelopes
+  envelope: 'nip17', // the default, hides who talks to the broker; 'nip04' for a signer without NIP-44, see Envelopes
 });
 
 // Merchant: get a code and show it.
@@ -79,7 +79,7 @@ const regby = createRegbyClient({
   broker: { pubkey: BROKER_PUBKEY }, // from resolveBrokerKey, see The broker's key
   relays: REGBY_REFERENCE_RELAYS,
   clientName: 'my-app',
-  envelope: 'nip04', // the default, and what most extensions can do; see Envelopes
+  envelope: 'nip17', // the default; an extension without NIP-44 needs 'nip04', see Envelopes
 });
 
 // Merchant: show the code until a customer uses it or it expires. An empty
@@ -198,7 +198,7 @@ const regby = createRegbyClient({
   broker: { pubkey: BROKER_PUBKEY }, // from resolveBrokerKey, see The broker's key
   relays: REGBY_REFERENCE_RELAYS,
   clientName: 'my-app',
-  envelope: 'nip04', // the default; a local key can do 'nip17' too
+  envelope: 'nip17', // the default; a local key always has NIP-44
   matches: createMatchStore(), // tells the customer who redeemed from a stranger
 });
 
@@ -338,7 +338,7 @@ Create one per signed-in identity and `close()` it on sign-out.
 | `broker.clientName` | `string` | `'regby-middleware'` | the broker's `client` tag, counted in every reply's size |
 | `relays` | `string[]` | required | URLs of the DM relays the broker reads, each taking the envelope in use; `REGBY_REFERENCE_RELAYS` is the reference set (its dm1 refuses gift wraps until its config is fixed) |
 | `clientName` | `string` | required | this app's `client` tag; the DM relays refuse writes without one |
-| `envelope` | `'nip04' \| 'nip17'` | `'nip04'` | how requests travel: kind 4 DMs, or NIP-17 gift wraps that hide who talks to the broker; see [Envelopes](#envelopes) |
+| `envelope` | `'nip04' \| 'nip17'` | `'nip17'` | how requests travel: NIP-17 gift wraps that hide who talks to the broker, or kind 4 DMs; see [Envelopes](#envelopes) |
 | `pool` | `RegbyPool` | a pool of its own | the app's nostr-tools `SimplePool`, to share sockets; the client then never closes it |
 | `contentPolicy` | `ContentPolicy` | none | `{ check(text) }`, throw to refuse; runs before a request and after a redeem |
 | `matches` | `MatchStore` | none | remembers who redeemed which code, so follow-ups can be recognised |
@@ -474,14 +474,14 @@ One option, `envelope`, decides how requests travel:
 
 | `envelope` | events | signer needs | relays see |
 | --- | --- | --- | --- |
-| `'nip04'` (default) | kind 4 DMs | NIP-04, which most signers have | who talks to the broker, and the tags, codes included |
-| `'nip17'` | NIP-17 gift wraps from a one-time key | NIP-44 | only the recipient of each wrap |
+| `'nip17'` (default) | NIP-17 gift wraps from a one-time key | NIP-44 | only the recipient of each wrap |
+| `'nip04'` | kind 4 DMs | NIP-04 | who talks to the broker, and the tags, codes included |
 
-NIP-04 is the default because almost every signer can do it, extensions
-included. Set `envelope: 'nip17'` when relays should not learn who uses
-ReGBY. The client never switches on its own: a signer that lacks the cipher
-fails the call with `signer`. To use NIP-17 whenever the signer can, choose it
-yourself:
+NIP-17 is the default because relays then never learn who uses ReGBY. Set
+`envelope: 'nip04'` for a signer without NIP-44, such as an older extension.
+The client never switches on its own: a signer that lacks the cipher fails
+the call with `signer`. To fall back to NIP-04 only when the signer lacks
+NIP-44, choose it yourself:
 
 ```ts
 const signer = await nip07Signer();
@@ -497,6 +497,10 @@ const regby = createRegbyClient({
 Each side picks its own: the broker answers in the envelope it was asked in,
 so a NIP-04 customer and a NIP-17 merchant still meet. Follow-ups (event 6)
 are NIP-17 either way, so sending or reading one needs NIP-44.
+
+On the reference relays a NIP-17 request reaches dm2 and dm3 only: dm1
+refuses gift wraps until its config is fixed, and with a NIP-07 signer its
+AUTH still costs a prompt.
 
 ## Reports to Guardian
 
@@ -585,7 +589,7 @@ const regby = createRegbyClient({
   broker: { pubkey: broker.pubkey },
   relays: network.relays,
   clientName: 'my-app-test',
-  envelope: 'nip04', // test with the envelope the app uses
+  envelope: 'nip17', // test with the envelope the app uses
   pool: network.pool(),
 });
 ```
@@ -613,4 +617,6 @@ ESM only. On Node, `require()` of ESM works from 22.12.
 
 ## License
 
-MIT
+The code is released under the [MIT License](LICENSE).
+The ReGBY™ name and logo are trademarks of ZenTen and are not covered by the MIT License.
+See [TRADEMARKS.md](https://github.com/ZenTenApp/regby-sdk/blob/main/TRADEMARKS.md).

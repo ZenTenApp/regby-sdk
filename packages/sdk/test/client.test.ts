@@ -98,18 +98,18 @@ describe.each([
 });
 
 describe('envelopes', () => {
-  it('sends NIP-04 by default', async () => {
+  it('sends NIP-17 by default', async () => {
     const { client, network } = await setup();
-    const merchant = client({ signer: nip04Only() });
+    const merchant = client({ signer: nip44Only() });
     await merchant.request(TEXT);
     const kinds = new Set(stored(network).map((event) => event.kind));
-    expect([...kinds]).toEqual([4]);
+    expect([...kinds]).toEqual([1059]);
   });
 
   it('answers each side in its own envelope: a NIP-17 merchant, a NIP-04 customer', async () => {
     const { client, network } = await setup();
-    const merchant = client({ signer: nip44Only(), envelope: 'nip17' });
-    const customer = client({ signer: nip04Only() });
+    const merchant = client({ signer: nip44Only() });
+    const customer = client({ signer: nip04Only(), envelope: 'nip04' });
     const session = await merchant.request(TEXT);
     expect((await customer.redeem(session.getSnapshot().code)).content).toBe(TEXT);
     await waitForSnapshot(session, (s) => s.phase === 'redeemed');
@@ -118,8 +118,8 @@ describe('envelopes', () => {
 
   it('never switches envelope: a signer without the cipher fails the call', async () => {
     const { client, network } = await setup();
-    await expect(client({ signer: nip44Only() }).request(TEXT)).rejects.toMatchObject({ reason: 'signer' });
-    await expect(client({ signer: nip04Only(), envelope: 'nip17' }).request(TEXT)).rejects.toMatchObject({ reason: 'signer' });
+    await expect(client({ signer: nip04Only() }).request(TEXT)).rejects.toMatchObject({ reason: 'signer' });
+    await expect(client({ signer: nip44Only(), envelope: 'nip04' }).request(TEXT)).rejects.toMatchObject({ reason: 'signer' });
     expect(stored(network)).toEqual([]);
   });
 

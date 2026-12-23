@@ -2,8 +2,8 @@
 
 TypeScript SDK for the ReGBY protocol: pair two people with a one-time 8-digit
 code, so each learns the other's Nostr key, optionally handing over a short
-text on the way. Everything travels as encrypted Nostr DMs: NIP-04 by
-default, or NIP-17 gift wraps with `envelope: 'nip17'`
+text on the way. Everything travels as encrypted Nostr DMs: NIP-17 gift
+wraps by default, or NIP-04 with `envelope: 'nip04'`
 ([Envelopes](packages/sdk/README.md#envelopes)).
 
 | package | |
@@ -39,4 +39,6 @@ decisions: [PLAN.md](PLAN.md).
 
 ## License
 
-MIT
+The code is released under the [MIT License](LICENSE).
+The ReGBY™ name and logo are trademarks of ZenTen and are not covered by the MIT License.
+See [TRADEMARKS.md](TRADEMARKS.md).

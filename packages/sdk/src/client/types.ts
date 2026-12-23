@@ -87,9 +87,9 @@ export interface RegbyClientOptions {
   /** This app's `client` tag; the DM relays refuse writes without one. */
   clientName: string;
   /**
-   * Default `nip04`: kind 4 events, which most signers can send, but which
-   * show relays who talks to the broker. `nip17` hides that behind gift wraps
-   * and needs a signer with NIP-44.
+   * Default `nip17`: gift wraps that hide from relays who talks to the
+   * broker, and need a signer with NIP-44. `nip04` sends kind 4 events, for a
+   * signer without NIP-44, but shows relays both sides.
    * Never switched silently: a signer that lacks the cipher fails the call
    * with `signer`. Follow-ups are NIP-17 either way.
    */

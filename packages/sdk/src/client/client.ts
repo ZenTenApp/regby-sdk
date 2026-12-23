@@ -2,11 +2,11 @@
  * The ReGBY round trip over the DM relays: send a request to the broker and
  * read the reply that names it in `e`, in the envelope the request used.
  *
- * Requests go out as NIP-17 gift wraps when the signer can seal (NIP-44), and
- * as NIP-04 kind 4s otherwise. The subscription opens before the publish, so a
- * fast reply cannot be missed. Nothing the relays say is trusted: a kind 4
- * must be signed by the broker, a wrap sealed by it, and either must name the
- * request in `e`.
+ * Requests go out as NIP-17 gift wraps by default, or as NIP-04 kind 4s when
+ * the app sets `envelope: 'nip04'`. The subscription opens before the
+ * publish, so a fast reply cannot be missed. Nothing the relays say is
+ * trusted: a kind 4 must be signed by the broker, a wrap sealed by it, and
+ * either must name the request in `e`.
  */
 import type { Filter } from 'nostr-tools/filter';
 import { SimplePool } from 'nostr-tools/pool';
@@ -172,7 +172,7 @@ class Client implements RegbyClient {
     this.clockSkewSeconds = options.broker.clockSkewSeconds ?? DEFAULT_CLOCK_SKEW_SECONDS;
     this.relays = options.relays;
     this.clientName = options.clientName;
-    this.envelope = options.envelope ?? 'nip04';
+    this.envelope = options.envelope ?? 'nip17';
     if (options.pool === undefined) {
       const own = new SimplePool();
       this.ownPool = own;

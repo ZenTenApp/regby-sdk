@@ -42,7 +42,7 @@ async function main(): Promise<void> {
     const created = createRegbyClient({
       signer: generateLocalSigner(),
       clientName: 'regby-sdk-demo',
-      envelope: 'nip04', // the default; 'nip17' hides who talks to the broker
+      envelope: 'nip17', // the default, hides who talks to the broker; 'nip04' for a signer without NIP-44
       ...wiring(),
       ...extra,
     });
