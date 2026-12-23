@@ -238,19 +238,29 @@ if (message !== null) {
 }
 ```
 
+Besides parsing, the root entry exports the protocol's building blocks under
+the [spec](https://github.com/ZenTenApp/regby-middleware/blob/main/docs/spec.md)'s
+names: event kinds (`NIP04_KIND`, `GIFT_WRAP_KIND`, `SEAL_KIND`, `CHAT_KIND`,
+`AUTH_KIND`), tags (`CODE_TAG`, `INTENT_TAG`, `NONCE_TAG`, `FROM_TAG`,
+`TO_TAG`), intents, the code's rules (`CODE_LENGTH`, `CODE_TTL_SECONDS`,
+`CODE_REUSE_SECONDS`), size and expiry limits, and the helpers that read,
+build, encrypt and wrap events. Each has a doc comment, and the spec says what
+it means on the wire. An app that only requests and redeems codes needs none
+of them.
+
 ## Entry points
 
 | import | what | notes |
 | --- | --- | --- |
-| `@regby/sdk` | protocol: intents, tags, code rules, expiry, size limits, both envelopes, broker-side parsing | pure, no sockets; for brokers and bots too |
-| `@regby/sdk/client` | `createRegbyClient`, errors, code helpers, `localSigner` | the relay round trip |
+| `@regby/sdk` | protocol: intents, tags, code rules, expiry, size limits, both envelopes, broker-side parsing | pure, no sockets; for brokers and bots too ([Brokers](#brokers)) |
+| `@regby/sdk/client` | `createRegbyClient`, errors, [helpers](#helpers), `localSigner` | the relay round trip |
 | `@regby/sdk/signers` | `localSigner`, `generateLocalSigner` | key held as an owned copy, zeroed on release |
 | `@regby/sdk/signers/nip07` | `nip07Signer(window.nostr)` | re-verifies every signature the extension returns |
-| `@regby/sdk/match` | `createMatchStore` | remembers who redeemed which code |
+| `@regby/sdk/match` | `createMatchStore`, `keyValueMatchStorage`, `memoryMatchStorage` | remembers who redeemed which code |
 | `@regby/sdk/broker-key` | `resolveBrokerKey`, `lookupBrokerKey`, `checkBrokerSources` | the broker's key from its published sources, by quorum |
 | `@regby/sdk/guardian` | `createGuardianReporter` | tells the broker's operator what went wrong; off unless the app creates one |
 | `@regby/sdk/relays` | `REGBY_REFERENCE_RELAYS`, `REGBY_BROKER_SOURCES`, `REGBY_GUARDIAN`, and the staging broker's `REGBY_STAGING_…` | its own entry so relay hosts ship only in apps that import it |
-| `@regby/sdk/testing` | `createMemoryNetwork`, `createFakeBroker` | the whole exchange in memory, for app tests |
+| `@regby/sdk/testing` | `createMemoryNetwork`, `createFakeBroker`, `MEMORY_RELAY_OPTIONS` | the whole exchange in memory, for app tests |
 
 ## The broker's key
 
@@ -313,8 +323,8 @@ Rules the lookup keeps, and an app should too:
 
 | option | default | |
 | --- | --- | --- |
-| `quorum` | `2` | how many sources must name the same key; there must be at least this many sources |
-| `timeoutMs` | `8000` | one source's time limit |
+| `quorum` | `2` (`DEFAULT_BROKER_QUORUM`) | how many sources must name the same key; there must be at least this many sources |
+| `timeoutMs` | `8000` (`DEFAULT_BROKER_SOURCE_TIMEOUT_MS`) | one source's time limit |
 | `signal` | none | stop asking; `resolveBrokerKey` then rejects with `aborted` |
 | `fetch` | the platform's | for NIP-05 sources |
 | `pool` | a pool of its own per read | anything with nostr-tools' `querySync`, for profile sources; it keeps its own connect timeout |
@@ -478,6 +488,21 @@ The largest reply (event 5 in a gift wrap) must fit the relays' 4096 bytes,
 which leaves about 1025 ASCII characters for the text. `checkRequestable(text)`
 and `fitsRelays(text)` tell before sending; `request()` refuses with `too-long`.
 
+### Helpers
+
+`@regby/sdk/client` also exports what an app needs around the calls:
+
+| helper | |
+| --- | --- |
+| `normalizeCode(input)` | the eight digits `redeem()` would send for `input`, or `null`: spaces and line breaks go, hidden characters and any other separator are refused, a number is padded. Lets a form check a typed code before the call |
+| `isCode(value)` | whether a string is exactly eight digits, the form a code travels in |
+| `formatCode(code)` | the code as merchant screens show it, four pairs: `12 34 56 78` |
+| `displayableContent(text)` | `{ text, hadHidden }`: the text with bidi overrides and zero-width characters removed, and whether there were any |
+| `isBlankContent(text)` | whether a text has nothing to show, whitespace only included; a redeem's empty `content` means the code only paired |
+| `isRegbyError(err)` | whether a caught value is a `RegbyError` |
+| `toRegbyError(err)` | a caught value as a `RegbyError`: one is returned as is, anything else becomes `malformed` with the original as `cause` |
+| `followUpTags(redeemed)` | event 6's tags (`p` the merchant, `regby_code` the code), for an app that sends the follow-up through its own NIP-17 stack instead of `sendFollowUp`. Takes only a `Redeemed` that `redeem()` returned, else a `TypeError` |
+
 ## Match records
 
 `createMatchStore()` remembers who redeemed which code, so a follow-up from
@@ -495,6 +520,10 @@ const matches = createMatchStore({ storage: keyValueMatchStorage(localStorage) }
 Records go after `maxAgeSeconds` (7 days) and past `maxCount` (500, newest
 kept); `list()` gives the live ones, newest first. Each holds the merchant's
 text as plain JSON, so keep it where the app keeps its other private data.
+
+`memoryMatchStorage(records?)` is the in-memory default, for tests that start
+from known records. Storage of your own is `{ load(), save(records) }`, both
+returning promises; `isMatchRecord(value)` checks what it loads.
 
 ## Signers
 
@@ -572,6 +601,8 @@ lookup.subscribe(() => reporter.report({ kind: 'broker-key', verdict: lookup.get
 reporter.close();
 ```
 
+Against the staging broker, report to `REGBY_STAGING_GUARDIAN` instead.
+
 | | |
 | --- | --- |
 | reported | `regby_code_busy`, `no-relay`, `not-published`, `timeout`, `malformed`, `signer`; a conflict; a delivered text that differs or does not decrypt; a broker key that is unverified, or has a source that is outvoted or silent |
@@ -598,7 +629,7 @@ regby Guardian
 npub13l7xvlk0yudnamlnv2sszcqtzqueuntqdyr5xlkux3fazltg0z8svzzdsc
 
 App: my-app 1.4.0
-SDK Version: 0.1.0
+SDK Version: <the @regby/sdk version>
 Time: 2026-12-22T09:30:00.000Z
 ```
 
@@ -612,7 +643,8 @@ Time: 2026-12-22T09:30:00.000Z
 - The same report goes out once, and at most 20 per reporter. When no relay
   takes one it is tried once more after `retryMs` (60 s), then dropped.
 - Relays are asked to keep a report for 10 days, less a minute for clock
-  skew (`expirySeconds`). A relay that caps `expiration` lower refuses it.
+  skew (`expirySeconds`, `DEFAULT_REPORT_EXPIRY_SECONDS`). A relay that caps
+  `expiration` lower refuses it.
 
 ## Testing your app
 
@@ -636,7 +668,8 @@ const regby = createRegbyClient({
 The memory relays behave like the reference DM relays where it matters: AUTH
 before reads, DMs only to their parties, a size cap and the `client` tag. They
 also refuse an `expiration` past the spec's 72 hours, to catch an app that
-breaks it. By default both take gift wraps. The fake broker follows the spec's
+breaks it. By default there are two, `MEMORY_RELAY_OPTIONS`, and both take
+gift wraps; spread it into `relays` to add one. The fake broker follows the spec's
 state machine: retries, conflicts and their notices, expired, locked, busy.
 To test failure paths:
 

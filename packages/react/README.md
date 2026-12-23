@@ -77,13 +77,19 @@ The session stops on a new request, `reset()`, a client change or unmount.
 ## Customer
 
 ```tsx
+import { normalizeCode } from '@regby/sdk/client';
+
 const { redeem, redeemed, status, error } = useRedeem();
 const followUp = useSendFollowUp();
 
-<button onClick={() => void redeem(input)}>Redeem</button>;
+// input: what the customer typed, kept as a string
+<button disabled={normalizeCode(input) === null} onClick={() => void redeem(input)}>Redeem</button>;
 // redeemed.from: the merchant's pubkey; redeemed.content: their text, if any
 {redeemed !== null && <button onClick={() => void followUp.send(redeemed, 'hello')}>Say hello</button>}
 ```
+
+`normalizeCode` accepts exactly what `redeem` sends, so the button turns on
+once the typed code can go out.
 
 ## Follow-ups
 
