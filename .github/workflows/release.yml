@@ -1,11 +1,16 @@
 name: release
 
-# Publishes every package whose package.json version is not on npm yet. No npm
-# token exists: npm trusted publishing accepts GitHub's OIDC token for this
-# workflow, and pnpm attaches provenance. The `npm` environment holds the job
-# until a maintainer approves it, so a release still needs a human.
+# Releases without a hand on them. On every push to main, changesets/action
+# either opens or updates the "chore: release" PR while changesets are
+# pending, or, once that PR has merged, publishes the new versions:
+# `pnpm release` runs the checks, then publishes through npm trusted
+# publishing, where GitHub's OIDC token stands in for an npm token and pnpm
+# attaches provenance. The action then pushes the tags and creates the GitHub
+# releases. npm trusts this workflow only in the `npm` environment, which
+# only main may use.
 on:
-  workflow_dispatch:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -15,13 +20,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: publish to npm
-    if: github.ref == 'refs/heads/main'
+  release:
+    name: version or publish
     runs-on: ubuntu-latest
     environment: npm
     permissions:
-      contents: write # push the release tags
+      contents: write # the release PR's branch, tags and GitHub releases
+      pull-requests: write # the release PR
       id-token: write # OIDC token for trusted publishing and provenance
     steps:
       - uses: actions/checkout@v4
@@ -33,10 +38,12 @@ jobs:
           node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # changeset publish tags each release with an annotated tag.
-      - run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-      # pnpm check, then changeset publish
-      - run: pnpm release
-      - run: git push origin --tags
+      # v1 pairs with @changesets/cli 2; it writes no npm token when none is set.
+      - uses: changesets/action@v1
+        with:
+          version: pnpm changeset version
+          publish: pnpm release
+          title: 'chore: release'
+          commit: 'chore: release'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
