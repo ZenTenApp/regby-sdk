@@ -79,8 +79,9 @@ export interface RegbyClientOptions {
   broker: BrokerConfig;
   /**
    * The DM relays the broker reads, as `wss://` URLs; `@regby/sdk/relays` has
-   * the reference set. Every one must take the envelope in use: a relay that
+   * the reference set. Every one should take the envelope in use: a relay that
    * refuses gift wraps still costs an AUTH, an extension prompt with NIP-07.
+   * The reference set's dm1 refuses them until its config is fixed.
    */
   relays: readonly string[];
   /** This app's `client` tag; the DM relays refuse writes without one. */

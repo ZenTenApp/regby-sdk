@@ -20,7 +20,7 @@ import { systemClock, unixSeconds } from '../protocol/time';
 
 export interface MemoryRelayOptions {
   url: string;
-  /** Default true. Off, it refuses gift wraps, as dm3 does from one-time keys. */
+  /** Default true. Off, it refuses gift wraps, as dm1 does from one-time keys. */
   acceptsGiftWraps?: boolean;
   /** Default true: AUTH before reads and writes, and DMs only to their parties. */
   requireAuth?: boolean;
@@ -63,7 +63,7 @@ export interface MemoryNetworkOptions {
   clock?: () => number;
 }
 
-/** Two relays, shaped like the reference set. */
+/** Two relays taking either envelope, as dm2 and dm3 of the reference set do. */
 export const MEMORY_RELAY_OPTIONS: readonly MemoryRelayOptions[] = [{ url: 'wss://dm1.regby.test' }, { url: 'wss://dm2.regby.test' }];
 
 const NO_CHALLENGE = "can't perform auth, no challenge was received";

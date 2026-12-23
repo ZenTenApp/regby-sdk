@@ -125,12 +125,12 @@ describe('envelopes', () => {
 
   it('takes a relay that refuses gift wraps in its stride', async () => {
     const { client, network } = await setup({
-      network: { relays: [{ url: 'wss://dm1.regby.test' }, { url: 'wss://dm3.regby.test', acceptsGiftWraps: false }] },
+      network: { relays: [{ url: 'wss://dm1.regby.test', acceptsGiftWraps: false }, { url: 'wss://dm2.regby.test' }] },
     });
     const session = await client({ envelope: 'nip17' }).request(TEXT);
     await client({ envelope: 'nip17' }).redeem(session.getSnapshot().code);
     await waitForSnapshot(session, (s) => s.phase === 'redeemed');
-    expect(network.relay('wss://dm3.regby.test').events()).toEqual([]);
+    expect(network.relay('wss://dm1.regby.test').events()).toEqual([]);
   });
 
   it('takes the broker key as an npub', async () => {

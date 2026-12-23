@@ -336,7 +336,7 @@ Create one per signed-in identity and `close()` it on sign-out.
 | `broker.pubkey` | `string` | required | the broker's key, as an npub or 64 lowercase hex; [`resolveBrokerKey`](#the-brokers-key) finds the public broker's |
 | `broker.clockSkewSeconds` | `number` | `30` | the broker's `REGBY_CLOCK_SKEW_SECONDS`; sets the countdown |
 | `broker.clientName` | `string` | `'regby-middleware'` | the broker's `client` tag, counted in every reply's size |
-| `relays` | `string[]` | required | URLs of the DM relays the broker reads, each taking the envelope in use; `REGBY_REFERENCE_RELAYS` is the reference set |
+| `relays` | `string[]` | required | URLs of the DM relays the broker reads, each taking the envelope in use; `REGBY_REFERENCE_RELAYS` is the reference set (its dm1 refuses gift wraps until its config is fixed) |
 | `clientName` | `string` | required | this app's `client` tag; the DM relays refuse writes without one |
 | `envelope` | `'nip04' \| 'nip17'` | `'nip04'` | how requests travel: kind 4 DMs, or NIP-17 gift wraps that hide who talks to the broker; see [Envelopes](#envelopes) |
 | `pool` | `RegbyPool` | a pool of its own | the app's nostr-tools `SimplePool`, to share sockets; the client then never closes it |
@@ -513,7 +513,7 @@ import { REGBY_GUARDIAN, REGBY_REFERENCE_RELAYS } from '@regby/sdk/relays';
 // One per page load or app start: it needs no signed-in user.
 const reporter = createGuardianReporter({
   guardian: REGBY_GUARDIAN,
-  relays: REGBY_REFERENCE_RELAYS, // must take gift wraps
+  relays: REGBY_REFERENCE_RELAYS, // gift wraps: dm2 and dm3 take them, dm1 not until its config is fixed
   clientName: 'my-app',
   appVersion: '1.4.0',
 });

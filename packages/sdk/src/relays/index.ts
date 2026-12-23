@@ -2,17 +2,15 @@ import type { BrokerSource } from '../broker-key/types';
 
 /**
  * The reference DM relays: NIP-42 AUTH, `client` tag required, NIP-40
- * expiration honoured, events capped at 4096 bytes. Both take either
- * envelope. The broker also reads wss://dm3.npub.cx, which is left out: it
- * takes a gift wrap only from a client logged in as the wrap's author, which
- * a one-time key never is (probed 2026-11-29), so under NIP-17, and for every
- * follow-up, it would cost an AUTH and carry nothing. An app on the default
- * NIP-04 envelope may add it.
+ * expiration honoured, events capped at 4096 bytes. dm2 and dm3 take either
+ * envelope. dm1 takes a gift wrap only from a client logged in as the wrap's
+ * author, which a one-time key never is (probed 2026-12-23); it stays listed
+ * so NIP-17 lands there once its config is fixed.
  *
  * Its own entry, so these URLs ship only in apps that import them: some apps
  * scan their bundle for relay hosts and fail on any not on their list.
  */
-export const REGBY_REFERENCE_RELAYS: readonly string[] = ['wss://dm1.zentext.me', 'wss://dm2.nostr.box'];
+export const REGBY_REFERENCE_RELAYS: readonly string[] = ['wss://dm1.zentext.me', 'wss://dm2.nostr.box', 'wss://dm3.npub.cx'];
 
 /** Relays that carry the guardian profiles' kind 0: profile indexers, not DM relays. */
 const GUARDIAN_RELAYS: readonly string[] = ['wss://purplepag.es', 'wss://relay.primal.net', 'wss://relay.snort.social'];
