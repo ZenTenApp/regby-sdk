@@ -39,6 +39,12 @@ const REPORTED_REASONS: Readonly<Record<RegbyErrorReason, boolean>> = {
 
 /** What a report says: what happened first, then the details that may be cut to fit the relays. */
 export interface IncidentText {
+  /**
+   * The NIP-17 `subject`, which Guardian's client shows as the conversation's
+   * title: set only for the broker's key, where it is all Guardian needs to
+   * know at a glance.
+   */
+  subject: string | null;
   summary: readonly string[];
   details: readonly string[];
 }
@@ -77,6 +83,7 @@ const relayLine = ({ relay, stage, message }: RelayFailure): string => `${relay}
 function errorText(action: ReportedAction, { reason, relayFailures }: RegbyError): IncidentText | null {
   if (!REPORTED_REASONS[reason]) return null;
   return {
+    subject: null,
     summary: [`Error while ${ACTION_TEXT[action]}: ${reason}`],
     details: relayFailures.length === 0 ? [] : ['Relays that failed:', ...relayFailures.map(relayLine)],
   };
@@ -118,7 +125,7 @@ function brokerKeySummary(verdict: SettledBrokerKey): string | null {
 function brokerKeyText(verdict: BrokerKey): IncidentText | null {
   if (verdict.status === 'resolving') return null;
   const summary = brokerKeySummary(verdict);
-  return summary === null ? null : { summary: [summary], details: sourceBlocks(verdict.answers) };
+  return summary === null ? null : { subject: summary, summary: [summary], details: sourceBlocks(verdict.answers) };
 }
 
 /** What `incident` tells Guardian, or null when it is not worth a report. */
@@ -127,7 +134,7 @@ export function incidentText(incident: Incident): IncidentText | null {
     case 'error':
       return errorText(incident.action, incident.error);
     case 'code':
-      return { summary: [CODE_WARNING_TEXT[incident.warning], `Request id: ${incident.requestId}`], details: [] };
+      return { subject: null, summary: [CODE_WARNING_TEXT[incident.warning], `Request id: ${incident.requestId}`], details: [] };
     case 'broker-key':
       return brokerKeyText(incident.verdict);
   }

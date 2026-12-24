@@ -19,6 +19,7 @@ import { fitsRelays } from '../protocol/limits';
 import { relayTags } from '../protocol/tags';
 import { systemClock, unixSeconds } from '../protocol/time';
 import { generateLocalSigner, type LocalSigner } from '../signers/local';
+import type { MessageTemplate } from '../types';
 import { incidentText, type IncidentText } from './report';
 import type { GuardianReporter, GuardianReporterOptions, Incident, ReporterPool } from './types';
 
@@ -98,8 +99,14 @@ class Reporter implements GuardianReporter {
 
     const now = this.clock();
     const text = reportText(said, [`App: ${this.app}`, `SDK Version: ${SDK_VERSION}`, `Time: ${new Date(now).toISOString()}`]);
+    // The subject rides inside the seal, unseen by relays. `reportText` leaves
+    // no room for it: `fitsRelays` sizes for a broker reply, whose tags outweigh
+    // a report's by far more than a subject adds.
+    const tags = [['p', this.guardian]];
+    if (said.subject !== null) tags.push(['subject', said.subject]);
+    const message: MessageTemplate = { created_at: unixSeconds(now), tags, content: text };
     const sender = (this.sender ??= generateLocalSigner());
-    this.queue = this.queue.then(() => this.deliver(sender, text, unixSeconds(now))).catch(() => this.logger.warn('Report dropped'));
+    this.queue = this.queue.then(() => this.deliver(sender, message)).catch(() => this.logger.warn('Report dropped'));
   }
 
   close(): void {
@@ -109,10 +116,10 @@ class Reporter implements GuardianReporter {
   }
 
   /** Send one report, trying once more later when no relay took it. */
-  private async deliver(sender: LocalSigner, text: string, createdAt: number): Promise<void> {
+  private async deliver(sender: LocalSigner, message: MessageTemplate): Promise<void> {
     // close() wiped the sender: sealing now would only fail.
     if (this.isClosed()) return;
-    const report = await this.seal(sender, text, createdAt);
+    const report = await this.seal(sender, message);
     if (await this.attempt(report)) return;
     // Timing out is this wait's normal end.
     await withTimeout(this.ended.promise, this.retryMs).catch(() => undefined);
@@ -139,10 +146,9 @@ class Reporter implements GuardianReporter {
     }
   }
 
-  private async seal(sender: LocalSigner, text: string, createdAt: number): Promise<VerifiedEvent> {
-    const template = { created_at: createdAt, tags: [['p', this.guardian]], content: text };
-    const tags = relayTags(createdAt + this.expirySeconds, this.clientName);
-    const { wrap } = await wrapMessage(sender, sender.nip44, this.guardian, template, tags);
+  private async seal(sender: LocalSigner, message: MessageTemplate): Promise<VerifiedEvent> {
+    const tags = relayTags(message.created_at + this.expirySeconds, this.clientName);
+    const { wrap } = await wrapMessage(sender, sender.nip44, this.guardian, message, tags);
     return wrap;
   }
 

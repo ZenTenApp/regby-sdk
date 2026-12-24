@@ -114,6 +114,8 @@ describe('a report', () => {
       expect(wrap.created_at).toBe(now / 1000);
       expect(tagValue(wrap.tags, 'expiration')).toBe(String(now / 1000 + TEN_DAYS - 60));
       expect(tagValue(wrap.tags, 'client')).toBe('my-app');
+      // Only a broker key report has a subject.
+      expect(tagValue(message.tags, 'subject')).toBeUndefined();
       expect(message.content).toBe(`Error while redeeming a code: timeout\n\nApp: my-app 2.0.0\nSDK Version: ${version}\nTime: 2026-12-21T12:00:00.000Z`);
     }
   });
@@ -257,6 +259,15 @@ describe('what is reported', () => {
         'regby Guardian\nhad not answered yet',
       ].join('\n'),
     ]);
+    // Guardian's client titles the conversation by the subject; relays never see it.
+    const reports = await reportsOn(network);
+    expect(reports.map(({ message }) => tagValue(message.tags, 'subject'))).toEqual([
+      'ReGBY is 2of3',
+      'ReGBY is 2of3',
+      'ReGBY is out of order',
+      'ReGBY is out of order',
+    ]);
+    for (const { wrap } of reports) expect(tagValue(wrap.tags, 'subject')).toBeUndefined();
   });
 
   it('counts the sources that named the key against all asked, for a longer source list', async () => {
@@ -443,6 +454,8 @@ describe('a client with a reporter', () => {
     expect(text).toContain('Code conflict: another customer typed the same code.');
     expect(text).toContain(`Request id: ${session.requestId}`);
     for (const secret of [TEXT, code, first.pubkey, second.pubkey]) expect(text).not.toContain(secret);
+    // Only a broker key verdict titles Guardian's conversation.
+    for (const { message } of await reportsOn(on.network)) expect(tagValue(message.tags, 'subject')).toBeUndefined();
   });
 
   it.each([
