@@ -32,8 +32,11 @@ export async function resolveNip05(address: string, options: { signal?: AbortSig
   const fetcher = options.fetch ?? platformFetch;
   try {
     // NIP-05 fetchers must not follow redirects: the domain itself must answer.
+    // Never from the HTTP cache: a source that changes its key must count on
+    // the next lookup, not once a stale `max-age` runs out.
     const res = await fetcher(`https://${domain}/.well-known/nostr.json?name=${encodeURIComponent(name)}`, {
       redirect: 'error',
+      cache: 'no-store',
       signal: options.signal ?? null,
     });
     if (!res.ok) return null;

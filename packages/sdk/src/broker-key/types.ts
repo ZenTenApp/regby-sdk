@@ -57,11 +57,12 @@ export type SettledBrokerKey = Exclude<BrokerKey, { status: 'resolving' }>;
 
 /**
  * The part of `fetch` a NIP-05 lookup uses. Default: the platform's, read
- * when the lookup runs.
+ * when the lookup runs. A custom one should honour `cache: 'no-store'`, or
+ * a changed nostr.json goes unseen until its cache entry expires.
  */
 export type FetchLike = (
   url: string,
-  init: { redirect: 'error'; signal: AbortSignal | null },
+  init: { redirect: 'error'; cache: 'no-store'; signal: AbortSignal | null },
 ) => Promise<{ ok: boolean; json(): Promise<unknown> }>;
 
 /** The part of nostr-tools' `SimplePool` a profile read uses. */

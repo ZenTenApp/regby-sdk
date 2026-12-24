@@ -317,6 +317,11 @@ Rules the lookup keeps, and an app should too:
   relay that never finishes cannot hold back the others' answer.
 - A NIP-05 answer must be 64 lowercase hex, from the domain itself
   (`redirect: 'error'`; React Native's `fetch` may follow redirects anyway).
+- A NIP-05 answer is never read from the HTTP cache (`cache: 'no-store'`):
+  a domain that changes its key counts on the next lookup, whatever
+  `max-age` it serves. A custom `fetch` should do the same. React Native's
+  `fetch` does it by adding `_=<timestamp>` to the URL, which NIP-05
+  servers ignore.
 - A profile counts only through its newest kind 0, verified here, never an
   older one, and only when its `about` names exactly one key: an npub, or 64
   lowercase hex.
@@ -607,26 +612,25 @@ Against the staging broker, report to `REGBY_STAGING_GUARDIAN` instead.
 | --- | --- |
 | reported | `regby_code_busy`, `no-relay`, `not-published`, `timeout`, `malformed`, `signer`; a conflict; a delivered text that differs or does not decrypt; a broker key that is unverified, or has a source that is outvoted or silent |
 | not reported | the user's own input or choice (`invalid-code`, `too-long`, `binary`, `content-policy`, `aborted`, `closed`), and refused codes, which the broker records itself; a call cut off by `close()`; an error of the app's own, such as a listener that throws; `environment`, since such a runtime cannot seal a report |
-| in a report | what happened and whether the user can still use ReGBY; for an error, during which call and each relay's failure in its own words, shortened and with keys and codes removed; for a warning about a code, its request's id; for the broker's key, each source in order with the key it named as hex and npub; then the app, `SDK Version` and the time |
+| in a report | what happened; for an error, during which call and each relay's failure in its own words, shortened and with keys and codes removed; for a warning about a code, its request's id; for the broker's key, one line saying whether the user can still use ReGBY (`ReGBY is 2of3`, how many of the sources named the key, or `ReGBY is out of order`), then each source in order with the key it named as npub and hex; then the app, `SDK Version` and the time |
 | never in one | the shared text, the code, any secret key, the user's pubkey, the other person's pubkey |
 
 A broker key warning reads:
 
 ```
-Broker key warning: regby@nostr.box named a different key.
-ReGBY still works for the user, with the key named by regby@regby.org and regby Guardian.
+ReGBY is 2of3
 
 regby@regby.org
-8ffc667ecf271b3eeff362a101600b10399e4d606907437edc3453d17d68788f
 npub13l7xvlk0yudnamlnv2sszcqtzqueuntqdyr5xlkux3fazltg0z8svzzdsc
+8ffc667ecf271b3eeff362a101600b10399e4d606907437edc3453d17d68788f
 
 regby@nostr.box
-<the other key, as hex>
-<and as npub>
+<the other key, as npub>
+<and as hex>
 
 regby Guardian
-8ffc667ecf271b3eeff362a101600b10399e4d606907437edc3453d17d68788f
 npub13l7xvlk0yudnamlnv2sszcqtzqueuntqdyr5xlkux3fazltg0z8svzzdsc
+8ffc667ecf271b3eeff362a101600b10399e4d606907437edc3453d17d68788f
 
 App: my-app 1.4.0
 SDK Version: <the @regby/sdk version>

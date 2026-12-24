@@ -54,11 +54,12 @@ function hangingFetch(ignoreSignal = false) {
 const nip05 = (address: string): BrokerSource => ({ kind: 'nip05', label: address, address });
 
 describe('resolveNip05', () => {
-  it('reads the pubkey the domain lists for the name, without following redirects', async () => {
+  it('reads the pubkey the domain lists for the name, fresh and without following redirects', async () => {
     const fetch = nostrJson({ 'regby@regby.org': A });
     expect(await resolveNip05('regby@regby.org', { fetch })).toBe(A);
     expect(fetch).toHaveBeenCalledWith('https://regby.org/.well-known/nostr.json?name=regby', {
       redirect: 'error',
+      cache: 'no-store',
       signal: null,
     });
   });

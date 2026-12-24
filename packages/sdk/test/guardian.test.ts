@@ -218,11 +218,10 @@ describe('what is reported', () => {
     ];
     for (const verdict of verdicts) reporter.report({ kind: 'broker-key', verdict });
     const sent = await texts(network, 4);
-    const key = (pubkey: string): string => `${pubkey}\n${npubEncode(pubkey)}`;
+    const key = (pubkey: string): string => `${npubEncode(pubkey)}\n${pubkey}`;
     expect(sent.map(withoutFooter)).toEqual([
       [
-        'Broker key warning: regby Guardian did not answer.',
-        'ReGBY still works for the user, with the key named by regby@regby.org and regby@nostr.box.',
+        'ReGBY is 2of3',
         '',
         `regby@regby.org\n${key(BROKER)}`,
         '',
@@ -231,8 +230,7 @@ describe('what is reported', () => {
         'regby Guardian\ndid not answer, or named no usable key',
       ].join('\n'),
       [
-        'Broker key warning: regby@nostr.box named a different key.',
-        'ReGBY still works for the user, with the key named by regby@regby.org and regby Guardian.',
+        'ReGBY is 2of3',
         '',
         `regby@regby.org\n${key(BROKER)}`,
         '',
@@ -241,8 +239,7 @@ describe('what is reported', () => {
         `regby Guardian\n${key(BROKER)}`,
       ].join('\n'),
       [
-        'Broker key mismatch: the sources named different keys, and no key has enough of them.',
-        'ReGBY is blocked for the user.',
+        'ReGBY is out of order',
         '',
         `regby@regby.org\n${key(BROKER)}`,
         '',
@@ -251,8 +248,7 @@ describe('what is reported', () => {
         'regby Guardian\ndid not answer, or named no usable key',
       ].join('\n'),
       [
-        'Broker key not verified: too few sources answered.',
-        'ReGBY is blocked for the user until a reload gets enough answers.',
+        'ReGBY is out of order',
         '',
         `regby@regby.org\n${key(BROKER)}`,
         '',
@@ -263,7 +259,7 @@ describe('what is reported', () => {
     ]);
   });
 
-  it('names both a source that disagreed and one that did not answer', async () => {
+  it('counts the sources that named the key against all asked, for a longer source list', async () => {
     const network = createMemoryNetwork({ relays: RELAYS });
     const verdict: BrokerKey = {
       status: 'resolved',
@@ -271,11 +267,16 @@ describe('what is reported', () => {
       by: ['one', 'two'],
       against: ['three'],
       unanswered: ['four'],
-      answers: [],
+      answers: [
+        { label: 'one', answer: named(BROKER) },
+        { label: 'two', answer: named(BROKER) },
+        { label: 'three', answer: named(OTHER) },
+        { label: 'four', answer: FAILED },
+      ],
     };
     reporterOn(network).report({ kind: 'broker-key', verdict });
     const [text = ''] = await texts(network);
-    expect(text.split('\n')[0]).toBe('Broker key warning: three named a different key; four did not answer.');
+    expect(text.split('\n')[0]).toBe('ReGBY is 2of4');
   });
 
   it('sends the same thing once, and at most 20 in all', async () => {
