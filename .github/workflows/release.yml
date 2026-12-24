@@ -29,14 +29,14 @@ jobs:
       pull-requests: write # the release PR
       id-token: write # OIDC token for trusted publishing and provenance
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      # No registry-url: setup-node would write a placeholder token to .npmrc,
-      # and pnpm 11 needs none to exchange the OIDC token itself.
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      # No registry-url: pnpm 11 exchanges the OIDC token itself and needs no
+      # .npmrc. No cache either: this job can publish, so it installs fresh
+      # rather than trust a cache another run wrote.
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
-          cache: pnpm
       - run: pnpm install --frozen-lockfile
       # v1 pairs with @changesets/cli 2; it writes no npm token when none is set.
       - uses: changesets/action@v1
