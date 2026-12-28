@@ -55,8 +55,9 @@ export function relayTags(expiresAt: number, clientName: string): string[][] {
 
 /**
  * A fresh `regby_nonce` tag, 128 random bits: unique across every device on
- * one key. Without it the same request sent again within a second repeats an
- * id the broker has handled, and the asker reads the earlier reply.
+ * one key. Without it the same code request sent again within a second
+ * repeats an id the broker has handled, and the merchant reads the earlier
+ * code. A redeem needs none: the earlier reply is the right answer.
  */
 export function nonceTag(): string[] {
   return [NONCE_TAG, bytesToHex(crypto.getRandomValues(new Uint8Array(16)))];

@@ -13,8 +13,8 @@ export const FROM_TAG = 'from';
 /** The customer's pubkey, on `regby_content_delivered`. */
 export const TO_TAG = 'to';
 /**
- * Random hex on every request, so no two share an id: the broker answers an
- * id once. Not NIP-13's `nonce`, which claims proof of work.
+ * Random hex on every code request, so no two share an id: the broker answers
+ * an id once. Not NIP-13's `nonce`, which claims proof of work.
  */
 export const NONCE_TAG = 'regby_nonce';
 

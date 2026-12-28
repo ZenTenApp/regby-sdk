@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Event as NostrEvent } from 'nostr-tools/pure';
 import { npubEncode } from 'nostr-tools/nip19';
 
-import { DEFAULT_MAX_TEXT_JSON_BYTES, relayTags, wrapMessage } from '../src/index';
+import { DEFAULT_MAX_TEXT_JSON_BYTES, NONCE_TAG, relayTags, tagValue, wrapMessage } from '../src/index';
 import { formatCode, generateLocalSigner, type Redeemed } from '../src/client/index';
 import { createMatchStore } from '../src/match/store';
 import type { FollowUp } from '../src/client/types';
@@ -97,6 +97,17 @@ describe.each([
       expect(second.getSnapshot().code).not.toBe(first.getSnapshot().code);
     }
   });
+
+  it('reads the text again for a code redeemed again within the second', async () => {
+    // A redeem carries no nonce: asked again in one frozen second it repeats
+    // its id, the broker drops it as handled, and the earlier reply answers.
+    const now = Date.now();
+    const { client } = await setup({ clock: () => now });
+    const { code } = (await client({ envelope }).request(TEXT)).getSnapshot();
+    const customer = client({ envelope });
+    expect((await customer.redeem(code)).content).toBe(TEXT);
+    expect((await customer.redeem(code)).content).toBe(TEXT);
+  });
 });
 
 describe('envelopes', () => {
@@ -165,6 +176,20 @@ describe('envelopes', () => {
       expect(event.tags.map((tag) => tag[0]).sort()).toEqual(['client', 'expiration', 'p']);
       expect(JSON.stringify(event)).not.toContain(session.getSnapshot().code);
     }
+  });
+
+  it('puts a nonce on a code request, and none on a redeem', async () => {
+    // NIP-04, whose tags relays can read.
+    const { client, network } = await setup();
+    const merchant = client({ envelope: 'nip04' });
+    const customer = client({ envelope: 'nip04' });
+    const session = await merchant.request(TEXT);
+    await customer.redeem(session.getSnapshot().code);
+    // Each side publishes its one request, and a kind 4 has no sender copy.
+    const nonced = (author: string): boolean =>
+      stored(network).some((event) => event.pubkey === author && tagValue(event.tags, NONCE_TAG) !== undefined);
+    expect(nonced(merchant.pubkey)).toBe(true);
+    expect(nonced(customer.pubkey)).toBe(false);
   });
 });
 

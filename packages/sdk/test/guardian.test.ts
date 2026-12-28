@@ -32,6 +32,8 @@ const DM2 = 'wss://dm2.regby.test';
 /** Relays that let Guardian's reports live 10 days. */
 const RELAYS: readonly MemoryRelayOptions[] = [DM1, DM2].map((url) => ({ url, maxExpirySeconds: TEN_DAYS }));
 const TEXT = 'defito://base/0x075e&amount=EURC:1.00&order_id=9f2c';
+/** What a timeout report says, whatever the user was doing. */
+const TIMEOUT_LINE = 'Middleware did not answer in time, might be unreachable';
 
 const guardian = generateLocalSigner();
 const reporters: GuardianReporter[] = [];
@@ -116,7 +118,7 @@ describe('a report', () => {
       expect(tagValue(wrap.tags, 'client')).toBe('my-app');
       // Only a broker key report has a subject.
       expect(tagValue(message.tags, 'subject')).toBeUndefined();
-      expect(message.content).toBe(`Error while redeeming a code: timeout\n\nApp: my-app 2.0.0\nSDK Version: ${version}\nTime: 2026-12-21T12:00:00.000Z`);
+      expect(message.content).toBe(`${TIMEOUT_LINE}\n\nApp: my-app 2.0.0\nSDK Version: ${version}\nTime: 2026-12-21T12:00:00.000Z`);
     }
   });
 
@@ -134,8 +136,8 @@ describe('a report', () => {
     reporterOn(network).report(failure('no-relay'));
     await texts(network, 3);
     const sender = new Map((await reportsOn(network)).map(({ message }) => [message.content.split('\n')[0], message.pubkey]));
-    expect(sender.get('Error while redeeming a code: malformed')).toBe(sender.get('Error while redeeming a code: timeout'));
-    expect(sender.get('Error while redeeming a code: no-relay')).not.toBe(sender.get('Error while redeeming a code: timeout'));
+    expect(sender.get('Error while redeeming a code: malformed')).toBe(sender.get(TIMEOUT_LINE));
+    expect(sender.get('Error while redeeming a code: no-relay')).not.toBe(sender.get(TIMEOUT_LINE));
   });
 
   it("quotes a relay's words on one line, cut short", async () => {
@@ -190,7 +192,14 @@ describe('what is reported', () => {
     const reporter = reporterOn(network);
     for (const reason of [...SKIPPED, ...REPORTED]) reporter.report(failure(reason));
     const sent = await texts(network, REPORTED.length);
-    expect(sent.map((text) => text.split('\n')[0])).toEqual(REPORTED.map((reason) => `Error while redeeming a code: ${reason}`));
+    expect(sent.map((text) => text.split('\n')[0])).toEqual([
+      'Error while redeeming a code: regby_code_busy',
+      'Error while redeeming a code: no-relay',
+      'Error while redeeming a code: not-published',
+      TIMEOUT_LINE,
+      'Error while redeeming a code: malformed',
+      'Error while redeeming a code: signer',
+    ]);
   });
 
   it('sends every broker key verdict that warns or blocks, and no other', async () => {
@@ -294,12 +303,14 @@ describe('what is reported', () => {
     const network = createMemoryNetwork({ relays: RELAYS });
     const reporter = reporterOn(network);
     for (let i = 0; i < 3; i += 1) reporter.report(failure('timeout'));
+    // A request's timeout reads as a redeem's: the broker is down either way.
+    reporter.report({ kind: 'error', action: 'request', error: new RegbyError('timeout') });
     for (let i = 0; i < 30; i += 1) reporter.report(failure('not-published', `blocked ${i}`));
     await texts(network, 20);
     await settle(100);
     const sent = await texts(network, 20);
     expect(sent).toHaveLength(20);
-    expect(sent.filter((text) => text.startsWith('Error while redeeming a code: timeout'))).toHaveLength(1);
+    expect(sent.filter((text) => text.startsWith(TIMEOUT_LINE))).toHaveLength(1);
   });
 });
 
@@ -403,7 +414,7 @@ describe('a client with a reporter', () => {
     const customer = on.client({ ...wired(), timeouts: { requestMs: 100, challengeWaitMs: 50 } });
     await expect(customer.redeem('12345678')).rejects.toMatchObject({ reason: 'timeout' });
     customer.close();
-    expect((await texts(on.network))[0]).toContain('Error while redeeming a code: timeout');
+    expect((await texts(on.network))[0]).toContain(TIMEOUT_LINE);
   });
 
   it('reports nothing for a call cut off by closing the client', async () => {

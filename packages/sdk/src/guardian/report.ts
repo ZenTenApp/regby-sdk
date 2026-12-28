@@ -80,11 +80,18 @@ function relayWords(message: string): string {
 
 const relayLine = ({ relay, stage, message }: RelayFailure): string => `${relay} ${stage}: ${relayWords(message)}`;
 
+/**
+ * A request the relays took but the broker never answered: the one error that
+ * says the broker itself may be down, worded so whatever the user was doing.
+ * Request and redeem read alike, so a page sends it once.
+ */
+const TIMEOUT_TEXT = 'Middleware did not answer in time, might be unreachable';
+
 function errorText(action: ReportedAction, { reason, relayFailures }: RegbyError): IncidentText | null {
   if (!REPORTED_REASONS[reason]) return null;
   return {
     subject: null,
-    summary: [`Error while ${ACTION_TEXT[action]}: ${reason}`],
+    summary: [reason === 'timeout' ? TIMEOUT_TEXT : `Error while ${ACTION_TEXT[action]}: ${reason}`],
     details: relayFailures.length === 0 ? [] : ['Relays that failed:', ...relayFailures.map(relayLine)],
   };
 }

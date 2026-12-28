@@ -248,7 +248,7 @@ class Client implements RegbyClient {
     // Notices can reach a relay before the reply: hold them until the session exists.
     const early: BrokerMessage[] = [];
     let session: CodeSessionImpl | null = null;
-    const request = await this.send('request_regby_code', text, [], options, (message) => {
+    const request = await this.send('request_regby_code', text, [nonceTag()], options, (message) => {
       if (session === null) early.push(message);
       else void session.receive(message);
     });
@@ -291,6 +291,7 @@ class Client implements RegbyClient {
     const code = normalizeCode(input);
     if (code === null) throw new RegbyError('invalid-code');
     // The broker reads the code from the tag alone; the content stays empty.
+    // No nonce: asked again within the second, the earlier reply answers it.
     const request = await this.send('request_regby_content', '', [[CODE_TAG, code]], options);
     try {
       const reply = await request.reply;
@@ -412,7 +413,7 @@ class Client implements RegbyClient {
     const cipher = this.envelopeCipher();
     const { urls, failures: unready } = await this.interruptible(this.readyRelays(), signal);
     const createdAt = unixSeconds(this.clock());
-    const tags = [['p', this.brokerPubkey], [INTENT_TAG, intent], ...extraTags, nonceTag()];
+    const tags = [['p', this.brokerPubkey], [INTENT_TAG, intent], ...extraTags];
     const outgoing = await this.interruptible(
       this.envelope === 'nip17'
         ? this.wrapRequest(cipher, createdAt, tags, plaintext)
