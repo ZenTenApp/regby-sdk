@@ -1,5 +1,13 @@
 # @regby/sdk
 
+## 1.0.3
+
+### Patch Changes
+
+- f58922c: Guardian's broker key reports carry their one-line verdict, `ReGBY is 2of3` or `ReGBY is out of order`, as the NIP-17 `subject` tag too, so Guardian's client shows it as the conversation's title. The subject is inside the seal: relays never see it. Error and code reports have no subject.
+- 8746ac2: A redeem (event 3) no longer carries `regby_nonce`: the same code asked again within a second is the same question, and the broker's earlier reply answers it. Code requests (event 1) keep their nonce, so a code asked for twice within a second is still two codes.
+- 8746ac2: Guardian's report of a request or redeem the broker never answered reads `Middleware did not answer in time, might be unreachable`, instead of `Error while requesting a code: timeout` or `Error while redeeming a code: timeout`. Both read alike, so a page that meets the timeout on either sends one report.
+
 ## 1.0.2
 
 ### Patch Changes
